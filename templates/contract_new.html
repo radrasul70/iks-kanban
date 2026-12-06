@@ -1,0 +1,55 @@
+{% extends 'base.html' %}{% block title %}ثبت قرارداد جدید{% endblock %}{% block content %}
+<div class="page-head"><div><h1>ثبت قرارداد جدید</h1><p class="muted">تاریخ‌ها را از تقویم شمسی انتخاب کنید.</p></div><a class="btn btn-light" href="{{ url_for('contracts') }}">بازگشت به قراردادها</a></div>
+{% if form_error %}<div class="flash error" style="margin-bottom:12px">{{ form_error }}</div>{% endif %}
+<section class="panel"><form method="post" action="{{ url_for('contracts') }}" class="form-grid" id="contract-form">
+<label>شماره قرارداد<input name="contract_no" required maxlength="100" placeholder="مثلاً 1405/125 یا 1405-125" value="{{ form_data.get('contract_no','') if form_data else '' }}"></label>
+<label>پیمانکار<input id="contractor-search" name="contractor_display" type="text" autocomplete="off" placeholder="نام یا کد یکتای پیمانکار را تایپ کنید" required value="{{ form_data.get('contractor_display','') if form_data else '' }}"><input type="hidden" name="contractor_id" id="contractor-id" value="{{ form_data.get('contractor_id','') if form_data else '' }}"><div id="contractor-results" class="suggestions" style="position:relative;z-index:5"></div></label>
+<label>تاریخ شروع شمسی<input id="contract-start" class="jalali-date" name="start_date" required placeholder="انتخاب تاریخ" value="{{ form_data.get('start_date','') if form_data else '' }}"></label><label>تاریخ پایان شمسی<input id="contract-end" class="jalali-date" name="end_date" required placeholder="انتخاب تاریخ" value="{{ form_data.get('end_date','') if form_data else '' }}"></label><label>مدت قرارداد (روز)<input id="contract-duration" type="text" readonly placeholder="پس از انتخاب تاریخ‌ها محاسبه می‌شود"></label>
+<label class="wide">توضیحات<textarea name="notes">{{ form_data.get('notes','') if form_data else '' }}</textarea></label>
+<div class="wide"><b>اقلام قرارداد</b><datalist id="parts-list">{% for p in parts %}<option value="{{ p.code }}">{{ p.name }}</option>{% endfor %}</datalist><div id="contract-lines">
+{% if preserved_lines %}
+  {% for ln in preserved_lines %}
+  <div class="form-grid contract-line">
+    <label>کد یا نام کالا<input class="part-code" name="part_code_text" placeholder="کد یا نام کالا را تایپ کنید" autocomplete="off" required value="{{ ln.code }}"><input type="hidden" name="part_id" class="part-id" value="{{ ln.part_id }}"><div class="part-results suggestions"></div></label>
+    <label>نام کالا و مرحله<input class="part-display" name="part_display_text" type="text" readonly placeholder="پس از انتخاب کالا نمایش داده می‌شود" value="{{ ln.display }}"></label>
+    <label>سهم پیمانکار (درصد)<input name="share_percent" type="number" min="0.01" max="100" step="0.01" required value="{{ ln.share }}"></label>
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="form-grid contract-line"><label>کد یا نام کالا<input class="part-code" name="part_code_text" placeholder="کد یا نام کالا را تایپ کنید" autocomplete="off" required><input type="hidden" name="part_id" class="part-id"><div class="part-results suggestions"></div></label><label>نام کالا و مرحله<input class="part-display" name="part_display_text" type="text" readonly placeholder="پس از انتخاب کالا نمایش داده می‌شود"></label><label>سهم پیمانکار (درصد)<input name="share_percent" type="number" min="0.01" max="100" step="0.01" required></label></div>
+{% endif %}
+</div><button class="btn btn-light" type="button" onclick="addContractLine()">+ افزودن ردیف کالا</button></div>
+<div><button class="btn btn-primary">ذخیره قرارداد</button></div></form></section>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/persian-datepicker@1.2.0/dist/css/persian-datepicker.min.css">
+<style>/* Keep the datepicker calendar independent from the application-wide table minimum width. */
+.datepicker-plot-area{width:290px!important;min-width:290px!important;max-width:calc(100vw - 24px)!important;z-index:99999!important;direction:rtl!important}
+.datepicker-plot-area table{width:100%!important;min-width:0!important;max-width:100%!important;table-layout:fixed!important;border-collapse:collapse!important}
+.datepicker-plot-area th,.datepicker-plot-area td{width:14.285%!important;min-width:0!important;padding:4px 0!important;text-align:center!important;white-space:nowrap!important;overflow:visible!important}
+.datepicker-plot-area .table-days td{height:34px!important}
+.datepicker-container{z-index:99999!important}
+.contract-line label{position:relative}.part-results{position:absolute;top:100%;right:0;left:0;max-height:220px;overflow:auto;background:#fff;box-shadow:0 4px 14px rgba(0,0,0,.15);z-index:1000}.part-display{background:#f5f7f9!important;color:#334!important}</style><script src="https://code.jquery.com/jquery-3.7.1.min.js"></script><script src="https://cdn.jsdelivr.net/npm/persian-date@1.1.0/dist/persian-date.min.js"></script><script src="https://cdn.jsdelivr.net/npm/persian-datepicker@1.2.0/dist/js/persian-datepicker.min.js"></script>
+<script>
+function bindPartCode(row){
+ const inp=row.querySelector('.part-code'),hid=row.querySelector('.part-id'),display=row.querySelector('.part-display'),results=row.querySelector('.part-results');
+ let timer;
+ inp.addEventListener('input',()=>{
+   hid.value=''; display.value=''; clearTimeout(timer);
+   const q=inp.value.trim(); results.innerHTML='';
+   if(q.length<1)return;
+   timer=setTimeout(()=>fetch('/api/parts/search?q='+encodeURIComponent(q)).then(r=>r.json()).then(d=>{
+     results.innerHTML='';
+     d.items.forEach(x=>{const b=document.createElement('button');b.type='button';b.className='btn btn-light';b.style.display='block';b.style.width='100%';b.textContent=x.code+' — '+x.display;b.addEventListener('click',()=>{inp.value=x.code;hid.value=x.id;display.value=x.display;results.innerHTML='';});results.appendChild(b)});
+     if(!d.items.length)results.textContent='کالایی با این کد یا نام پیدا نشد.';
+   }).catch(()=>{results.textContent='خطا در جستجوی کالا.'}),220);
+ });
+ inp.addEventListener('change',()=>{if(!hid.value){display.value='';}});
+}
+document.querySelectorAll('.contract-line').forEach(bindPartCode);
+function addContractLine(){let box=document.getElementById('contract-lines'),row=box.querySelector('.contract-line').cloneNode(true);row.querySelector('.part-code').value='';row.querySelector('.part-id').value='';row.querySelector('.part-display').value='';row.querySelector('.part-results').innerHTML='';row.querySelector('input[name=share_percent]').value='';box.appendChild(row);bindPartCode(row)}
+const ci=document.getElementById('contractor-search'),hid=document.getElementById('contractor-id'),res=document.getElementById('contractor-results');let timer;ci.addEventListener('input',()=>{hid.value='';clearTimeout(timer);let q=ci.value.trim();if(q.length<1){res.innerHTML='';return}timer=setTimeout(()=>fetch('/api/contractors/search?q='+encodeURIComponent(q)).then(r=>r.json()).then(d=>{res.innerHTML='';d.items.forEach(x=>{let b=document.createElement('button');b.type='button';b.className='btn btn-light';b.style.display='block';b.style.width='100%';b.textContent=x.name+' ('+x.code+')';b.onclick=()=>{ci.value=x.name+' ('+x.code+')';hid.value=x.id;res.innerHTML=''};res.appendChild(b)});if(!d.items.length)res.textContent='پیمانکاری پیدا نشد.'}),250)});
+document.getElementById('contract-form').addEventListener('submit',e=>{if(!hid.value){e.preventDefault();alert('لطفاً پیمانکار را از فهرست نتایج انتخاب کنید.');return}const invalid=[...document.querySelectorAll('.contract-line')].some(row=>!row.querySelector('.part-id').value);if(invalid){e.preventDefault();alert('لطفاً هر قلم کالا را با انتخاب نتیجه جستجو تأیید کنید.')}});
+if(window.jQuery&&jQuery.fn.pDatepicker){jQuery('.jalali-date').pDatepicker({format:'YYYY/MM/DD',autoClose:true,initialValue:false,calendar:{persian:{locale:'fa'}},onSelect:function(){updateContractDuration();}});}
+function updateContractDuration(){const a=document.getElementById('contract-start').value,b=document.getElementById('contract-end').value,out=document.getElementById('contract-duration');if(!a||!b){out.value='';return;}out.value='در حال محاسبه…';fetch('/api/jalali/duration?start='+encodeURIComponent(a)+'&end='+encodeURIComponent(b)).then(r=>r.json()).then(d=>{out.value=d.valid?d.days+' روز':'بازه نامعتبر';}).catch(()=>{out.value='خطا در محاسبه';});}
+document.getElementById('contract-start').addEventListener('change',updateContractDuration);document.getElementById('contract-end').addEventListener('change',updateContractDuration);
+if(document.getElementById('contract-start').value && document.getElementById('contract-end').value){updateContractDuration();}
+</script>{% endblock %}

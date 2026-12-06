@@ -1,0 +1,11 @@
+{% extends 'base.html' %}{% block title %}ثبت قطعه جدید{% endblock %}{% block content %}
+<div class="page-head"><div><h1>ثبت قطعه جدید</h1><p class="muted">ابتدا گروه کالا و در صورت پیمانکاری بودن، مرحله کاری را انتخاب کنید.</p></div></div>
+<section class="panel"><form method="post" class="form-grid" id="part-form">
+<label>کد کالا<input name="code" required maxlength="80"></label><label>نام پایه کالا<input name="name" required maxlength="200" placeholder="مثلاً زبانه اصلی پژو"></label>
+<label class="wide">گروه کالا<select name="category" id="category" required><option value="">انتخاب گروه...</option>{% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select></label>
+<label id="unit-wrap" class="wide">واحد کالا<select name="unit" id="part-unit" required>{% for u in part_units %}<option value="{{ u }}" {{ 'selected' if u=='عدد' }}>{{ u }}</option>{% endfor %}</select><span class="hint">واحد متناسب با ماهیت کالا را انتخاب کنید. وزن‌های BOM همچنان بر حسب گرم ثبت می‌شوند.</span></label>
+<label id="stage-wrap" class="wide">مرحله کاری<select name="stage_name" id="stage-name"><option value="">ابتدا گروه کالا را انتخاب کنید</option></select><span class="hint">برای قطعات پیمانکاری دقیقاً یک مرحله انتخاب می‌شود؛ مرحله در نام نمایشی قطعه مشخص خواهد بود.</span></label>
+<div class="wide"><button class="btn btn-primary" type="submit">ثبت قطعه</button> <a class="btn btn-light" href="{{ url_for('parts') }}">انصراف</a><span class="hint">مواد اولیه فلزی، مواد اولیه پلیمری و قطعات استاندارد مرحله کاری ندارند. اطلاعات مصرف و وزن مواد اولیه در BOM ثبت می‌شود.</span></div></form></section>
+<script>
+(function(){const cat=document.getElementById('category'),stage=document.getElementById('stage-name'),wrap=document.getElementById('stage-wrap');const opts={{ stage_map|tojson }};function update(){stage.innerHTML='';const list=opts[cat.value]||[];wrap.hidden=!list.length;stage.disabled=!list.length;stage.required=list.length>0;stage.add(new Option(list.length?'انتخاب مرحله...':'این گروه مرحله کاری ندارد',''));list.forEach(x=>stage.add(new Option(x,x)));}cat.addEventListener('change',update);update();})();
+</script>{% endblock %}
