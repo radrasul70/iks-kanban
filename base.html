@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}سیستم مدیریت جریان قطعات{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+{% if current_user %}
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="sidebar-brand" href="{{ url_for('dashboard') }}">
+      <img src="{{ url_for('static', filename='company_logo.jpg') }}" alt="لوگوی شرکت ایمن خودرو شرق">
+      <span><strong>ایمن خودرو شرق</strong><small>سیستم مدیریت جریان قطعات</small></span>
+    </a>
+    <div class="side-section-title">منوی اصلی</div>
+    <nav class="side-nav">
+      <a class="{% if request.endpoint == 'dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}">⌂ <span>داشبورد</span></a>
+      {% if current_user.role == 'contractor_view' %}
+        <a class="{% if request.endpoint == 'dashboard' %}active{% endif %}" href="{{ url_for('dashboard') }}">▤ <span>خلاصه پیمانکاری</span></a>
+      {% else %}
+        {% if current_user.role in ['admin','commerce','planning'] %}<a class="{% if request.endpoint in ['parts','part_new','part_edit','part_toggle'] or request.endpoint and request.endpoint.startswith('part_') %}active{% endif %}" href="{{ url_for('parts') }}">▦ <span>قطعات</span></a><a class="{% if request.endpoint and request.endpoint.startswith('contractor') %}active{% endif %}" href="{{ url_for('contractors') }}">♙ <span>پیمانکاران</span></a>{% endif %}
+        {% if current_user.role == 'admin' %}<a class="{% if request.endpoint and request.endpoint.startswith('stage') %}active{% endif %}" href="{{ url_for('stages') }}">⌁ <span>مراحل تولید</span></a>{% endif %}
+        {% if current_user.role in ['admin','commerce','planning'] %}<a class="{% if request.endpoint and request.endpoint.startswith('route') %}active{% endif %}" href="{{ url_for('routes') }}">▧ <span>BOM و مواد مصرفی</span></a><a class="{% if (request.endpoint == 'contracts' or request.endpoint and request.endpoint.startswith('contract_')) %}active{% endif %}" href="{{ url_for('contracts') }}">▤ <span>قراردادها</span></a><a class="{% if request.endpoint and request.endpoint.startswith('mrp') or request.endpoint in ['orders','order_approve'] %}active{% endif %}" href="{{ url_for('mrp') }}">▥ <span>برنامه‌ریزی MRP</span></a><a class="{% if request.endpoint and request.endpoint.startswith(('receipt','transfer','initial_balance')) %}active{% endif %}" href="{{ url_for('receipts') }}">⇄ <span>اقلام مجوز ورود</span></a><a class="{% if request.endpoint == 'reports' %}active{% endif %}" href="{{ url_for('reports') }}">▨ <span>گزارش‌ها</span></a>{% endif %}<a class="{% if request.endpoint and request.endpoint.startswith('my_parts') %}active{% endif %}" href="{{ url_for('my_parts') }}">▣ <span>پنل شخصی کارشناس</span></a>
+        {% if current_user.role == 'admin' %}<a class="{% if request.endpoint and request.endpoint.startswith('fiscal_year') %}active{% endif %}" href="{{ url_for('fiscal_years') }}">◷ <span>سال مالی</span></a><a class="{% if request.endpoint and request.endpoint.startswith('user') %}active{% endif %}" href="{{ url_for('users') }}">♧ <span>کاربران و دسترسی‌ها</span></a><a class="{% if request.endpoint == 'audit' %}active{% endif %}" href="{{ url_for('audit') }}">◴ <span>سوابق فعالیت</span></a>{% endif %}
+      {% endif %}
+    </nav>
+    <div class="sidebar-bottom"><a href="{{ url_for('change_password') }}">⚙ <span>تغییر رمز عبور</span></a><a href="{{ url_for('logout') }}">⇥ <span>خروج از حساب</span></a></div>
+  </aside>
+  <main class="main-area">
+    <header class="topbar"><div class="breadcrumb">سیستم مدیریت جریان قطعات <span>/</span> {{ role_labels.get(current_user.role, current_user.role) }}</div><div class="userbox"><span class="user-avatar">{{ (contractor_identity.name if contractor_identity else current_user.display_name)[:1] }}</span><span class="user-meta"><strong>{{ contractor_identity.name if contractor_identity else current_user.display_name }}</strong><small>{% if contractor_identity %}کد پیمانکار: {{ contractor_identity.contractor_code }}{% else %}{{ role_labels.get(current_user.role, current_user.role) }}{% endif %}{% if active_fiscal_year %} · سال مالی: {{ active_fiscal_year.name }}{% endif %}</small></span><span class="date-pill">{{ now_date }}</span></div></header>
+    <div class="content">
+      {% if request.endpoint != 'dashboard' %}<div class="backbar"><div class="backbar-box"><button type="button" class="btn btn-back" onclick="if(history.length>1){history.back()}else{location.href='{{ url_for('dashboard') }}'}">← برگشت</button></div></div>{% endif %}
+      {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}<div class="messages">{% for category, message in messages %}<div class="alert {{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}{% endwith %}
+      {% block content %}{% endblock %}
+    </div>
+    <footer class="footer">شرکت ایمن خودرو شرق · سیستم مدیریت جریان قطعات · نسخه ۱۰٫۳٫۰<br>طراح رسول قندهاری</footer>
+  </main>
+</div>
+{% else %}
+<main class="login-wrap">{% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}<div class="login-messages">{% for category, message in messages %}<div class="alert {{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}{% endwith %}{% block public_content %}{% endblock %}</main>
+<footer class="footer">شرکت ایمن خودرو شرق · سیستم مدیریت جریان قطعات<br>طراح رسول قندهاری</footer>
+{% endif %}
+</body></html>

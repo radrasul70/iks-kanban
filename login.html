@@ -1,0 +1,16 @@
+{% extends 'base.html' %}{% block title %}ورود به سیستم مدیریت جریان قطعات{% endblock %}{% block public_content %}
+<section class="login-layout">
+  <div class="login-brand-panel">
+    <div class="login-brand-head"><img src="{{ url_for('static', filename='company_logo.jpg') }}" alt="لوگوی ایمن خودرو شرق"><div><strong>ایمن خودرو شرق</strong><small>IMEN KHODRO SHARGH</small></div></div>
+    <div class="login-brand-copy"><span>سامانه یکپارچه</span><h1>مدیریت جریان<br>قطعات</h1><p>ارتباط، برنامه‌ریزی و پایش عملیات تولید و پیمانکاری در یک نگاه</p></div>
+    <div class="login-feature-list"><div>▤ <span>پیگیری سفارش‌ها و تعهدات تولید</span></div><div>▦ <span>مدیریت گردش و موجودی قطعات</span></div><div>▥ <span>گزارش‌های عملیاتی و مدیریتی</span></div></div>
+    <div class="login-brand-footer">شرکت ایمن خودرو شرق</div>
+  </div>
+  <div class="login-form-panel">
+    <a class="login-back" href="#">← بازگشت به سامانه</a><div class="login-eyebrow"><i></i> درگاه امن ورود کاربران</div>
+    <h2>ورود به حساب</h2><p class="login-description">برای ادامه فعالیت، نام کاربری و رمز عبور خود را وارد کنید.</p>
+    <form method="post"><label>نام کاربری یا کد پیمانکار<input name="username" required autocomplete="username" placeholder="نام کاربری خود را وارد کنید"></label><label>رمز عبور<input type="password" name="password" required autocomplete="current-password" placeholder="رمز عبور"></label><button class="btn btn-primary full" type="submit">ورود به داشبورد <span>←</span></button></form>
+    <div class="login-footnote">دسترسی شما بر اساس نقش کاربری تعریف‌شده در سامانه تعیین می‌شود.</div>
+  </div>
+</section>
+{% endblock %}
