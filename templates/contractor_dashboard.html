@@ -26,6 +26,28 @@
 </section>
 
 <section class="panel">
+  <h2>وضعیت تعهد هفتگی، بدهی معوق و مانده تا پایان برنامه</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>برنامه</th><th>کد قطعه</th><th>نام قطعه</th><th>هفته جاری</th><th>روز مانده تا پایان هفته</th><th>تعهد هفته جاری</th><th>بدهی معوق هفته‌های قبل</th><th>جمع قابل تحویل تا پایان این هفته</th><th>مانده کل تا پایان برنامه</th><th>برنامه هفته‌های آینده</th></tr></thead>
+      <tbody>
+      {% for w in weekly_schedule %}
+        <tr>
+          <td>{{ w.program_title }}</td><td>{{ w.part_code }}</td><td>{{ w.part_name }}</td>
+          <td>{{ w.cur_week_label }}</td><td>{{ w.days_left_week }} روز</td>
+          <td>{{ '%.0f'|format(w.cur_week_target) }}</td>
+          <td style="{% if w.backlog_prev > 0 %}color:#b42318;font-weight:700{% endif %}">{{ '%.0f'|format(w.backlog_prev) }}</td>
+          <td style="font-weight:700;color:#136b5e">{{ '%.0f'|format(w.due_by_end_of_week) }}</td>
+          <td>{{ '%.0f'|format(w.rem_program) }}</td>
+          <td>{{ w.future_str }}</td>
+        </tr>
+      {% else %}<tr><td colspan="10">برنامه فعالی برای نمایش تعهد هفتگی ثبت نشده است.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
   <h2>سفارش‌ها و وضعیت تحویل</h2>
   <div class="table-wrap">
     <table>

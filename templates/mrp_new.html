@@ -1,7 +1,28 @@
 {% extends 'base.html' %}{% block title %}{{ 'ویرایش برنامه' if program else 'ثبت برنامه جدید' }}{% endblock %}{% block content %}
 <div class="page-head"><div><h1>{{ 'ویرایش برنامه' if program else 'ثبت برنامه جدید' }}</h1><p class="muted">اطلاعات برنامه و اقلام را در همین صفحه ثبت کنید؛ خطاها بدون خروج از فرم نمایش داده می‌شوند.</p></div><a class="btn btn-light" href="{{ url_for('mrp') }}">بازگشت</a></div>
 {% if form_error %}<div class="alert error" role="alert">{{ form_error }}</div>{% endif %}
-<section class="panel mrp-form-panel"><form method="post" action="{{ url_for('mrp') }}" id="mrp-edit-form" novalidate>
+<section class="panel mrp-form-panel"><div class="excel-import-box" style="background:#f2faf8;border:1px dashed #168675;border-radius:12px;padding:15px 18px;margin-bottom:18px">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <div>
+      <strong style="color:#136b5e;font-size:14px">بارگذاری خودکار برنامه از فایل اکسل برنامه‌ریزی (ایربگ / کمربند ایمنی)</strong>
+      <div class="muted" style="font-size:12px;margin-top:3px">فایل اکسل ۱، ۳، ۶ یا ۱۲ ماهه واحد برنامه‌ریزی را انتخاب کنید تا بازه و مقادیر هفتگی اقلام به‌صورت خودکار چیده شوند.</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="file" id="mrp-excel-file" accept=".xlsx,.xls" style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12px">
+      <button type="button" class="btn btn-primary" id="btn-parse-excel">خواندن فایل اکسل</button>
+    </div>
+  </div>
+  <div id="excel-period-bar" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid #d5ebe5;align-items:center;gap:10px;flex-wrap:wrap">
+    <label style="font-size:12px;font-weight:700;color:#25314f">انتخاب بازه / ماه از فایل اکسل:
+      <select id="excel-period-select" style="min-height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:4px 10px;margin-right:6px;background:#fff"></select>
+    </label>
+    <button type="button" class="btn btn-light" id="btn-apply-excel-period">اعمال در جدول برنامه</button>
+    <span id="excel-import-status" style="font-size:12px;color:#136b5e;font-weight:700"></span>
+  </div>
+  <div id="excel-import-warn" style="display:none;margin-top:8px;font-size:12px;color:#9b1c1c;background:#fff1f0;border:1px solid #f1b7b3;border-radius:8px;padding:8px 10px"></div>
+</div>
+
+<form method="post" action="{{ url_for('mrp') }}" id="mrp-edit-form" novalidate>
 <input type="hidden" name="program_id" value="{{ program.id if program else form_data.get('program_id','') }}">
 <div class="mrp-head-fields">
 <label>نام برنامه<input name="title" required value="{{ form_data.get('title', program.title if program else '') }}"></label>
@@ -54,5 +75,112 @@
  rows.querySelectorAll('.mrp-row').forEach(bind);
  document.getElementById('add').addEventListener('click',()=>{const r=rows.querySelector('.mrp-row').cloneNode(true);r.querySelectorAll('input').forEach(x=>{if(x.type==='checkbox')x.checked=false;else if(x.classList.contains('weekly-value'))x.value='0';else if(x.classList.contains('week-input'))x.value='0';else x.value=''});r.querySelectorAll('.week-input').forEach(x=>x.disabled=true);const h=r.querySelector('.hits');if(h)h.remove();rows.appendChild(r);bind(r);r.querySelector('.part-search').focus()});
  root.addEventListener('submit',e=>{let messages=[];rows.querySelectorAll('.mrp-row').forEach((r,i)=>{const id=r.querySelector('.part-id').value,total=Number(r.querySelector('.total').value);if(!id)messages.push('ردیف '+(i+1)+': کالا را از فهرست نتایج انتخاب کنید.');if(!Number.isInteger(total)||total<=0)messages.push('ردیف '+(i+1)+': مقدار کل باید عدد صحیح و بیشتر از صفر باشد.');if(r.querySelector('.weekly-check').checked){const sum=r.querySelectorAll('.week-input').length?[...r.querySelectorAll('.week-input')].reduce((a,x)=>a+(Number(x.value)||0),0):0;if(sum!==total)messages.push('ردیف '+(i+1)+': جمع چهار هفته باید برابر مقدار کل باشد.')}});if(!root.querySelector('[name=title]').value.trim())messages.push('نام برنامه را وارد کنید.');if(!root.querySelector('[name=start_date]').value.trim()||!root.querySelector('[name=end_date]').value.trim())messages.push('تاریخ شروع و پایان را انتخاب کنید.');if(messages.length){e.preventDefault();errors.hidden=false;errors.innerHTML=messages.map(x=>'• '+x).join('<br>');errors.scrollIntoView({behavior:'smooth',block:'center'});}});
+
+ // Excel import handler
+ let parsedExcelData = null;
+ const btnParse = document.getElementById('btn-parse-excel');
+ const fileInput = document.getElementById('mrp-excel-file');
+ const periodBar = document.getElementById('excel-period-bar');
+ const periodSelect = document.getElementById('excel-period-select');
+ const btnApply = document.getElementById('btn-apply-excel-period');
+ const statusSpan = document.getElementById('excel-import-status');
+ const warnBox = document.getElementById('excel-import-warn');
+
+ function applySelectedPeriod(){
+   if(!parsedExcelData) return;
+   const pKey = periodSelect.value;
+   const pInfo = parsedExcelData.periods.find(x => x.key === pKey);
+   if(pInfo){
+     const titleInp = root.querySelector('[name=title]');
+     const startInp = root.querySelector('[name=start_date]');
+     const endInp = root.querySelector('[name=end_date]');
+     if(!titleInp.value.trim() || titleInp.dataset.autoFilled === '1'){
+       titleInp.value = 'برنامه ' + parsedExcelData.format + ' - ' + pInfo.label;
+       titleInp.dataset.autoFilled = '1';
+     }
+     startInp.value = pInfo.start_date;
+     endInp.value = pInfo.end_date;
+   }
+   const activeItems = parsedExcelData.matched_items.filter(it => (it.period_totals[pKey] || 0) > 0);
+   if(!activeItems.length){
+     statusSpan.textContent = 'در این بازه انتخابی، ردیف دارای مقدار برای کالاهای سامانه وجود ندارد.';
+     return;
+   }
+   const templateRow = rows.querySelector('.mrp-row').cloneNode(true);
+   rows.innerHTML = '';
+   activeItems.forEach(it => {
+     const r = templateRow.cloneNode(true);
+     const h = r.querySelector('.hits'); if(h) h.remove();
+     const tot = Number(it.period_totals[pKey] || 0);
+     const wks = it.period_weeks[pKey] || [0,0,0,0];
+     r.querySelector('.part-search').value = it.code;
+     r.querySelector('.part-id').value = it.part_id;
+     r.querySelector('.part-display').value = it.display;
+     r.querySelector('.total').value = tot;
+     const chk = r.querySelector('.weekly-check');
+     chk.checked = true;
+     r.querySelector('.weekly-value').value = '1';
+     const wInputs = r.querySelectorAll('.week-input');
+     wInputs.forEach((wi, idx) => {
+       wi.disabled = false;
+       wi.style.visibility = 'visible';
+       wi.value = Number(wks[idx] || 0);
+     });
+     rows.appendChild(r);
+     bind(r);
+     wInputs.forEach((wi, idx) => { wi.value = Number(wks[idx] || 0); });
+   });
+   statusSpan.textContent = activeItems.length + ' قلم کالا با تقسیم‌بندی هفتگی در جدول چیده شد.';
+ }
+
+ if(btnParse){
+   btnParse.addEventListener('click', async () => {
+     warnBox.style.display = 'none';
+     if(!fileInput.files || !fileInput.files.length){
+       warnBox.style.display = 'block';
+       warnBox.textContent = 'لطفاً ابتدا فایل اکسل برنامه‌ریزی را انتخاب کنید.';
+       return;
+     }
+     btnParse.disabled = true;
+     btnParse.textContent = 'در حال پردازش...';
+     try{
+       const fd = new FormData();
+       fd.append('excel_file', fileInput.files[0]);
+       const resp = await fetch('/api/mrp/parse-excel', {method:'POST', body:fd});
+       const data = await resp.json();
+       if(!resp.ok || !data.ok){
+         warnBox.style.display = 'block';
+         warnBox.textContent = data.error || 'خطا در پردازش فایل اکسل.';
+       } else {
+         parsedExcelData = data;
+         periodSelect.innerHTML = '';
+         data.periods.forEach(p => {
+           const opt = document.createElement('option');
+           opt.value = p.key;
+           opt.textContent = p.label;
+           periodSelect.appendChild(opt);
+         });
+         if(data.periods.length > 1){
+           periodSelect.selectedIndex = 1;
+         }
+         periodBar.style.display = 'flex';
+         applySelectedPeriod();
+         if(data.unmatched_total > 0){
+           warnBox.style.display = 'block';
+           warnBox.textContent = 'توجه: ' + data.unmatched_total + ' کد کالا در فایل اکسل مقدار داشتند اما هنوز در بخش «قطعات» سامانه تعریف نشده‌اند (نمونه: ' + data.unmatched_codes.slice(0,5).join('، ') + ').';
+         }
+       }
+     } catch(err){
+       warnBox.style.display = 'block';
+       warnBox.textContent = 'خطا در ارتباط با سرور هنگام خواندن اکسل.';
+     } finally {
+       btnParse.disabled = false;
+       btnParse.textContent = 'خواندن فایل اکسل';
+     }
+   });
+   btnApply.addEventListener('click', applySelectedPeriod);
+   periodSelect.addEventListener('change', applySelectedPeriod);
+ }
+
 })();
 </script>{% endblock %}
