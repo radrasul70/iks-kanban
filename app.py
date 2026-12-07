@@ -651,9 +651,11 @@ def dashboard():
                         'weekly_rows': weekly_rows
                     })
 
+        weekly_schedule = _compute_contractor_weekly_obligations(db, contractor_id=str(contractor.id))
         return render_template('contractor_dashboard.html', contractor=contractor,
                                receipts=own_receipts, contracts=own_contracts,
-                               contractor_orders=contractor_orders)
+                               contractor_orders=contractor_orders,
+                               weekly_schedule=weekly_schedule)
     return render_template('dashboard.html', part_count=db.query(Part).filter_by(active=True).count(), active_parts=db.query(Part).filter_by(active=True).count(), contractor_count=db.query(Contractor).filter_by(active=True).count(), active_contractors=db.query(Contractor).filter_by(active=True).count(), stage_count=db.query(Stage).filter_by(active=True).count(), pending_orders=db.query(ProductionOrder).filter(ProductionOrder.status!='تکمیل‌شده').count(), delayed_orders=db.query(ProductionOrder).filter(ProductionOrder.due_date < datetime.utcnow().date(), ProductionOrder.status!='تکمیل‌شده').count(), open_contracts=db.query(Contract).filter_by(active=True).count(), recent=db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(8).all())
 
 @app.route('/parts', methods=['GET'])
@@ -1251,6 +1253,304 @@ def approve_order(order_id):
     if not row: abort(404)
     row.status='تأییدشده'; row.approved_by=session.get('username'); db.commit(); log('تأیید درخواست تولید',row.order_no); return redirect(url_for('orders'))
 
+
+def _parse_mrp_excel_stream(file_storage):
+    import openpyxl, re
+    wb = openpyxl.load_workbook(file_storage, data_only=True)
+    ws = None
+    fmt = None
+    header_row = None
+    for sname in wb.sheetnames:
+        candidate = wb[sname]
+        for r in range(1, min(15, candidate.max_row + 1)):
+            row_texts = [str(candidate.cell(r, c).value or '').strip() for c in range(1, min(20, candidate.max_column + 1))]
+            joined = ' | '.join(row_texts)
+            if ('كد كالا' in joined or 'کد کالا' in joined) and 'نام سیستمی' in joined:
+                ws = candidate
+                fmt = 'airbag'
+                header_row = r
+                break
+            if ('كد قطعه' in joined or 'کد قطعه' in joined) and 'نام قطعه' in joined:
+                ws = candidate
+                fmt = 'seatbelt'
+                header_row = r
+                break
+        if ws is not None:
+            break
+
+    if ws is None:
+        return {'ok': False, 'error': 'ساختار فایل اکسل شناسایی نشد. فایل باید از قالب برنامه‌ریزی ایربگ یا کمربند ایمنی باشد.'}
+
+    jalali_months = [
+        'فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
+        'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'
+    ]
+    persian_digits = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
+
+    def normalize_code(val):
+        if val is None:
+            return ''
+        if isinstance(val, (int, float)):
+            if float(val).is_integer():
+                return str(int(val)).strip()
+            return str(val).strip()
+        return str(val).translate(persian_digits).strip()
+
+    def num_val(v):
+        if v is None or isinstance(v, bool):
+            return 0.0
+        if isinstance(v, (int, float)):
+            return float(v)
+        s = str(v).translate(persian_digits).strip().replace(',', '')
+        try:
+            return float(s)
+        except Exception:
+            return 0.0
+
+    doc_date = ''
+    for r in range(1, min(6, header_row)):
+        for c in range(1, min(10, ws.max_column + 1)):
+            val = str(ws.cell(r, c).value or '').translate(persian_digits).strip()
+            m = re.search(r'(14\d{2}/\d{1,2}/\d{1,2})', val)
+            if m:
+                doc_date = m.group(1)
+                break
+
+    detected_year = doc_date.split('/')[0] if doc_date else '1405'
+    periods = []
+    items_raw = []
+
+    if fmt == 'airbag':
+        code_col = name_col = None
+        for c in range(1, ws.max_column + 1):
+            h = str(ws.cell(header_row, c).value or '').strip()
+            if 'كد كالا' in h or 'کد کالا' in h:
+                code_col = c
+            elif 'نام سیستمی' in h:
+                name_col = c
+
+        date_row = header_row + 1
+        week_cols = []
+        month_cols = {}
+        for c in range(1, ws.max_column + 1):
+            v = str(ws.cell(date_row, c).value or '').translate(persian_digits).strip()
+            m_date = re.match(r'^(14\d{2})/(\d{1,2})/(\d{1,2})$', v)
+            if m_date:
+                detected_year = m_date.group(1)
+                m_idx = int(m_date.group(2))
+                week_cols.append((c, v, m_idx))
+            else:
+                for idx, mname in enumerate(jalali_months, 1):
+                    if mname in v and 'مانده' not in v:
+                        month_cols[idx] = (c, mname)
+                        break
+
+        all_m_indices = sorted(set(list(month_cols.keys()) + [w[2] for w in week_cols]))
+        for m_idx in all_m_indices:
+            mname = jalali_months[m_idx - 1]
+            m_weeks = [w for w in week_cols if w[2] == m_idx]
+            start_d = m_weeks[0][1] if m_weeks else f"{detected_year}/{m_idx:02d}/01"
+            end_d = f"{detected_year}/{m_idx:02d}/{'31' if m_idx <= 6 else ('30' if m_idx <= 11 else '29')}"
+            periods.append({
+                'key': f"m_{m_idx:02d}",
+                'label': f"{mname} {detected_year}",
+                'start_date': start_d,
+                'end_date': end_d,
+            })
+        if len(periods) > 1:
+            periods.insert(0, {
+                'key': 'all',
+                'label': f"کل بازه فایل ({periods[0]['label']} تا {periods[-1]['label']})",
+                'start_date': periods[0]['start_date'],
+                'end_date': periods[-1]['end_date'],
+            })
+
+        data_start = header_row + 3 if (week_cols and 'هفته' in str(ws.cell(header_row + 2, week_cols[0][0]).value or '')) else header_row + 2
+        for r in range(data_start, ws.max_row + 1):
+            code = normalize_code(ws.cell(r, code_col).value if code_col else None)
+            name = str(ws.cell(r, name_col).value or '').strip() if name_col else ''
+            if not code or 'تهیه کننده' in code or 'توضیحات' in code:
+                continue
+            p_weeks = {}
+            p_totals = {}
+            for m_idx in all_m_indices:
+                pkey = f"m_{m_idx:02d}"
+                m_weeks = [w for w in week_cols if w[2] == m_idx]
+                w_vals = [int(round(num_val(ws.cell(r, w[0]).value))) for w in m_weeks]
+                b4 = [0, 0, 0, 0]
+                for idx_w, qv in enumerate(w_vals):
+                    b4[min(idx_w, 3)] += qv
+                m_col_info = month_cols.get(m_idx)
+                m_tot = int(round(num_val(ws.cell(r, m_col_info[0]).value))) if m_col_info else sum(b4)
+                if m_tot <= 0 and sum(b4) > 0:
+                    m_tot = sum(b4)
+                if m_tot > 0:
+                    if sum(b4) == 0:
+                        base_q = m_tot // 4
+                        b4 = [base_q, base_q, base_q, m_tot - 3 * base_q]
+                    elif sum(b4) != m_tot:
+                        diff = m_tot - sum(b4)
+                        b4[3] = max(0, b4[3] + diff)
+                        if sum(b4) != m_tot:
+                            base_q = m_tot // 4
+                            b4 = [base_q, base_q, base_q, m_tot - 3 * base_q]
+                p_weeks[pkey] = b4
+                p_totals[pkey] = m_tot
+
+            if len(periods) > 1:
+                all_tot = sum(p_totals.values())
+                all_b4 = [0, 0, 0, 0]
+                if all_tot > 0:
+                    m_list = [p_totals[f"m_{m_idx:02d}"] for m_idx in all_m_indices]
+                    if len(m_list) <= 4:
+                        for idx_m, mv in enumerate(m_list):
+                            all_b4[idx_m] = mv
+                    else:
+                        for idx_m, mv in enumerate(m_list):
+                            bucket = min(3, (idx_m * 4) // len(m_list))
+                            all_b4[bucket] += mv
+                p_weeks['all'] = all_b4
+                p_totals['all'] = all_tot
+
+            items_raw.append({'code': code, 'name': name, 'stage': '', 'period_weeks': p_weeks, 'period_totals': p_totals})
+
+    elif fmt == 'seatbelt':
+        code_col = name_col = stage_col = None
+        for c in range(1, ws.max_column + 1):
+            h = str(ws.cell(header_row, c).value or '').strip()
+            if 'كد قطعه' in h or 'کد قطعه' in h:
+                code_col = c
+            elif 'نام قطعه' in h:
+                name_col = c
+            elif 'مرحله' in h:
+                stage_col = c
+
+        daily_cols = []
+        month_cols = {}
+        for c in range(1, ws.max_column + 1):
+            h = str(ws.cell(header_row, c).value or '').translate(persian_digits).strip()
+            m_md = re.match(r'^(\d{1,2})/(\d{1,2})$', h)
+            if m_md:
+                daily_cols.append((c, int(m_md.group(1)), int(m_md.group(2))))
+            else:
+                for idx, mname in enumerate(jalali_months, 1):
+                    if mname in h and 'مانده' not in h:
+                        month_cols[idx] = (c, mname)
+                        break
+
+        all_m_indices = sorted(set(list(month_cols.keys()) + [d[1] for d in daily_cols]))
+        for m_idx in all_m_indices:
+            mname = jalali_months[m_idx - 1]
+            m_days = [d for d in daily_cols if d[1] == m_idx]
+            start_d = f"{detected_year}/{m_idx:02d}/{m_days[0][2]:02d}" if m_days else f"{detected_year}/{m_idx:02d}/01"
+            end_d = f"{detected_year}/{m_idx:02d}/{'31' if m_idx <= 6 else ('30' if m_idx <= 11 else '29')}"
+            periods.append({
+                'key': f"m_{m_idx:02d}",
+                'label': f"{mname} {detected_year}",
+                'start_date': start_d,
+                'end_date': end_d,
+            })
+        if len(periods) > 1:
+            periods.insert(0, {
+                'key': 'all',
+                'label': f"کل بازه فایل ({periods[0]['label']} تا {periods[-1]['label']})",
+                'start_date': periods[0]['start_date'],
+                'end_date': periods[-1]['end_date'],
+            })
+
+        for r in range(header_row + 1, ws.max_row + 1):
+            code = normalize_code(ws.cell(r, code_col).value if code_col else None)
+            name = str(ws.cell(r, name_col).value or '').strip() if name_col else ''
+            stage = str(ws.cell(r, stage_col).value or '').strip() if stage_col else ''
+            if not code or not any(ch.isdigit() for ch in code):
+                continue
+            p_weeks = {}
+            p_totals = {}
+            for m_idx in all_m_indices:
+                pkey = f"m_{m_idx:02d}"
+                m_days = [d for d in daily_cols if d[1] == m_idx]
+                b4 = [0, 0, 0, 0]
+                for col_i, _, d_int in m_days:
+                    qv = int(round(num_val(ws.cell(r, col_i).value)))
+                    if qv <= 0:
+                        continue
+                    b4[min(3, (d_int - 1) // 8)] += qv
+                m_col_info = month_cols.get(m_idx)
+                m_tot = int(round(num_val(ws.cell(r, m_col_info[0]).value))) if m_col_info else sum(b4)
+                if m_tot <= 0 and sum(b4) > 0:
+                    m_tot = sum(b4)
+                if m_tot > 0:
+                    if sum(b4) == 0:
+                        base_q = m_tot // 4
+                        b4 = [base_q, base_q, base_q, m_tot - 3 * base_q]
+                    elif sum(b4) != m_tot:
+                        diff = m_tot - sum(b4)
+                        b4[3] = max(0, b4[3] + diff)
+                        if sum(b4) != m_tot:
+                            base_q = m_tot // 4
+                            b4 = [base_q, base_q, base_q, m_tot - 3 * base_q]
+                p_weeks[pkey] = b4
+                p_totals[pkey] = m_tot
+
+            if len(periods) > 1:
+                all_tot = sum(p_totals.values())
+                all_b4 = [0, 0, 0, 0]
+                if all_tot > 0:
+                    m_list = [p_totals[f"m_{m_idx:02d}"] for m_idx in all_m_indices]
+                    if len(m_list) <= 4:
+                        for idx_m, mv in enumerate(m_list):
+                            all_b4[idx_m] = mv
+                    else:
+                        for idx_m, mv in enumerate(m_list):
+                            bucket = min(3, (idx_m * 4) // len(m_list))
+                            all_b4[bucket] += mv
+                p_weeks['all'] = all_b4
+                p_totals['all'] = all_tot
+
+            items_raw.append({'code': code, 'name': name, 'stage': stage, 'period_weeks': p_weeks, 'period_totals': p_totals})
+
+    return {'ok': True, 'format': fmt, 'doc_date': doc_date, 'periods': periods, 'items': items_raw}
+
+@app.route('/api/mrp/parse-excel', methods=['POST'])
+@roles_required('admin','planning','commerce')
+def api_mrp_parse_excel():
+    f = request.files.get('excel_file')
+    if not f or not f.filename:
+        return {'ok': False, 'error': 'فایل اکسل انتخاب نشده است.'}, 400
+    try:
+        parsed = _parse_mrp_excel_stream(f)
+        if not parsed.get('ok'):
+            return parsed, 400
+        db = DB()
+        parts_by_code = {str(p.code).strip(): p for p in db.query(Part).filter_by(active=True).all()}
+        matched_items = []
+        unmatched_codes = []
+        for it in parsed['items']:
+            p_obj = parts_by_code.get(it['code'])
+            if p_obj:
+                disp = p_obj.name + (f" ـ {p_obj.stage_name}" if p_obj.stage_name and p_obj.stage_name not in p_obj.name else '')
+                matched_items.append({
+                    'part_id': p_obj.id,
+                    'code': p_obj.code,
+                    'display': disp,
+                    'period_totals': it['period_totals'],
+                    'period_weeks': it['period_weeks'],
+                })
+            else:
+                if any(v > 0 for v in it['period_totals'].values()):
+                    unmatched_codes.append(f"{it['code']} ({it['name']})")
+        return {
+            'ok': True,
+            'format': 'ایربگ' if parsed['format'] == 'airbag' else 'کمربند ایمنی',
+            'doc_date': parsed['doc_date'],
+            'periods': parsed['periods'],
+            'matched_items': matched_items,
+            'unmatched_codes': unmatched_codes[:30],
+            'unmatched_total': len(unmatched_codes),
+        }
+    except Exception as exc:
+        return {'ok': False, 'error': f'خطا در خواندن فایل اکسل: {exc}'}, 400
+
 @app.route('/mrp/new', methods=['GET'])
 @roles_required('admin','planning','commerce')
 def new_mrp():
@@ -1766,14 +2066,14 @@ REPORT_CATALOG = [
     {'key':'otd','group':'تولید و برنامه‌ریزی','title':'گزارش OTD (تحویل به‌موقع پیمانکاران)','desc':'ارزیابی نظم تحویل هفتگی (۲۵٪ به ازای هر هفته دارای ارسال سالم) یا بازه ماهانه بر اساس سهم قرارداد','icon':'⏱'},
     {'key':'mrp_realization','group':'تولید و برنامه‌ریزی','title':'گزارش تحقق MRP','desc':'محاسبه درصد تحقق مقداری برنامه MRP برای همه قطعات و سهم پیمانکاران','icon':'📈'},
     {'key':'otif','group':'تولید و برنامه‌ریزی','title':'گزارش OTIF (تحویل به‌موقع و کامل)','desc':'برآیند شاخص OTD و درصد تحقق MRP برای ارزیابی جامع تحویل در زمان و مقدار درست','icon':'🎯'},
+    {'key':'contractor_weekly_schedule','group':'تولید و برنامه‌ریزی','title':'برنامه تحویل هفتگی و بدهی معوق پیمانکاران','desc':'تعهد هفته جاری، روزهای مانده تا پایان هفته، بدهی معوق هفته‌های قبل و مانده کل تا پایان برنامه','icon':'📅'},
     {'key':'monthly_kpi_trend','group':'مدیریتی','title':'روند ماهانه و شاخص‌های جامع (OTD، MRP، OTIF، کیفیت و سهم)','desc':'تحلیل روند ماهانه شمسی بر اساس برنامه یا رسید همراه با OTD، تحقق MRP، OTIF، نرخ سلامت کیفیت و پایبندی به سهم قرارداد','icon':'📉'},
-    {'key':'orders','group':'تولید و برنامه‌ریزی','title':'وضعیت درخواست‌های تولید','desc':'درخواست‌ها، مقدار، موعد و وضعیت اجرا','icon':'▤'},
     {'key':'mrp','group':'تولید و برنامه‌ریزی','title':'برنامه‌های MRP','desc':'برنامه‌های ثبت‌شده و مقادیر برنامه‌ریزی‌شده به تفکیک قطعه','icon':'▥'},
     {'key':'receipts','group':'دریافت قطعات','title':'ریز تحویل قطعات','desc':'سوابق رسید، مقدار، پیمانکار و وضعیت کنترل کیفیت','icon':'⇄'},
     {'key':'inventory','group':'موجودی و گردش کالا','title':'گردش و مانده موجودی','desc':'گردش ثبت‌شده و مانده محاسباتی بر اساس محل و قطعه','icon':'▦'},
     {'key':'bom','group':'مواد اولیه و BOM','title':'ساختار BOM قطعات','desc':'اقلام ورودی، مرحله مصرف و ضرایب تعریف‌شده در BOM','icon':'⚙'},
     {'key':'contracts','group':'قراردادها','title':'وضعیت قراردادها','desc':'قراردادها، پیمانکاران، اقلام تحت پوشش و بازه اعتبار','icon':'▧'},
-    {'key':'contractor_bom_shortage','group':'مواد اولیه و BOM','title':'مواد و پیش‌نیاز نزد پیمانکار (BOM و برنامه)','desc':'محاسبه نیاز مواد و پیش‌نیاز طبق BOM و برنامه جاری/آتی، موجودی پیمانکار و کسری با سهم و ۱۰۰٪ برنامه','icon':'🧮'},
+    {'key':'contractor_bom_shortage','group':'مواد اولیه و BOM','title':'مواد و پیش‌نیاز نزد پیمانکار (BOM و برنامه)','desc':'محاسبه نیاز مواد و پیش‌نیاز طبق BOM و برنامه، موجودی نزد پیمانکار و کسری یا مازاد بر اساس درصد سهم','icon':'🧮'},
     {'key':'management','group':'مدیریتی','title':'خلاصه تأمین و تولید','desc':'شاخص‌های کلیدی سفارش، تحویل، مردودی و برنامه‌ریزی','icon':'▣'},
 ]
 
@@ -1783,14 +2083,14 @@ REPORT_COLUMNS = {
  'otd':['برنامه','پیمانکار','سهم قرارداد (٪)','کد قطعه','نام قطعه','مرحله قطعه','نوع برنامه','هفته ۱','هفته ۲','هفته ۳','هفته ۴','هفته‌های دارای ارسال','درصد OTD'],
  'mrp_realization':['برنامه','شروع برنامه','پایان برنامه','پیمانکار','سهم قرارداد (٪)','کد قطعه','نام قطعه','مرحله قطعه','مقدار کل برنامه','مقدار تعهد (سهم)','تحویل سالم','مردودی','مانده تعهد','درصد تحقق MRP'],
  'otif':['برنامه','پیمانکار','سهم قرارداد (٪)','کد قطعه','نام قطعه','مرحله قطعه','نوع برنامه','درصد OTD','درصد تحقق MRP','شاخص OTIF (٪)','وضعیت OTIF کامل'],
+ 'contractor_weekly_schedule':['برنامه','پیمانکار','کد قطعه','نام قطعه','مرحله قطعه','هفته جاری','روز مانده تا پایان هفته','تعهد هفته جاری','بدهی معوق هفته‌های قبل','جمع قابل تحویل تا پایان این هفته','تحویل سالم کل','مانده تا پایان برنامه','برنامه هفته‌های آینده'],
  'monthly_kpi_trend':['ماه شمسی','محور مبنا','پیمانکار','مقدار تعهد/برنامه','تحویل سالم','مردودی','میانگین OTD (٪)','میانگین تحقق MRP (٪)','شاخص OTIF (٪)','نرخ سلامت کیفیت FTT (٪)','درصد مردودی (٪)','پایبندی به سهم قرارداد (٪)'],
- 'orders':['شماره درخواست','کد قطعه','نام قطعه','مقدار','موعد','وضعیت'],
  'mrp':['برنامه','شروع','پایان','کد قطعه','نام قطعه','مقدار برنامه'],
  'receipts':['شماره سند','تاریخ','پیمانکار/طرف مقابل','کد قطعه','نام قطعه','مقدار','وضعیت کیفیت','انبار'],
  'inventory':['نوع موجودی / انبار','محل نگهداری','پیمانکار / طرف حساب','کد قطعه','نام قطعه','مرحله قطعه','گروه کالا','واحد','مجموع ورود','مجموع خروج','مانده مواد و کالا'],
  'bom':['کد قطعه نهایی','نام قطعه نهایی','مرحله قطعه پیمانکاری','واحد قطعه','پیش‌نیاز ۱','پیش‌نیاز ۲','پیش‌نیاز ۳','پیش‌نیاز ۴','پیش‌نیاز ۵'],
  'contracts':['شماره قرارداد','عنوان قرارداد','پیمانکار','کد قطعه','نام قطعه','شروع','پایان','وضعیت'],
- 'contractor_bom_shortage':['برنامه','پیمانکار','مرحله پیمانکاری','سهم قرارداد (٪)','قطعه برنامه','مبنای تولید','تعداد تأمین‌شده','مانده برنامه','قلم BOM','واحد','نیاز کل مانده (۱۰۰٪)','موجودی نزد پیمانکار','کسری مواد اولیه با درصد سهم پیمانکار'],
+ 'contractor_bom_shortage':['برنامه','پیمانکار','مرحله پیمانکاری','سهم قرارداد (٪)','قطعه برنامه','تعداد برنامه','تعداد تأمین‌شده','مانده برنامه','قلم BOM','واحد','موجودی مواد نزد پیمانکار','تعداد نیاز براساس برنامه','کسری مواد براساس درصد سهم'],
  'management':['شاخص','مقدار'],
 }
 
@@ -1841,6 +2141,135 @@ def _bom_unit_requirement(step: RouteStep) -> float:
         return gross_g / 1_000.0
     return mult
 
+
+
+
+def _compute_contractor_weekly_obligations(db, start=None, end=None, part_match=None, contractor_id=''):
+    from datetime import timedelta
+    today = datetime.now().date()
+    programs = db.query(MRPProgram).order_by(MRPProgram.start_date.desc(), MRPProgram.id.desc()).all()
+    active_lines = (
+        db.query(ContractLine)
+        .join(Contract)
+        .filter(Contract.active == True)
+        .all()
+    )
+    out = []
+    for pr in programs:
+        if start and pr.end_date < start:
+            continue
+        if end and pr.start_date > end:
+            continue
+        total_days = max((pr.end_date - pr.start_date).days + 1, 1)
+        w_bounds = []
+        for w_idx in range(4):
+            w_start = pr.start_date + timedelta(days=(total_days * w_idx) // 4)
+            w_end = pr.start_date + timedelta(days=((total_days * (w_idx + 1)) // 4) - 1)
+            if w_idx == 3 or w_end > pr.end_date:
+                w_end = pr.end_date
+            if w_start > pr.end_date:
+                w_start = pr.end_date
+            w_bounds.append((w_start, w_end))
+
+        # Determine active week index relative to today
+        if today < pr.start_date:
+            cur_w_idx = 0
+            days_left_week = (w_bounds[0][1] - today).days + 1
+            cur_week_label = f'هفته ۱ (شروع {gregorian_to_jalali_text(w_bounds[0][0])})'
+        elif today > pr.end_date:
+            cur_w_idx = 4  # program finished
+            days_left_week = 0
+            cur_week_label = 'پایان برنامه'
+        else:
+            cur_w_idx = 3
+            for idx_b, (ws_d, we_d) in enumerate(w_bounds):
+                if ws_d <= today <= we_d:
+                    cur_w_idx = idx_b
+                    break
+            days_left_week = max(0, (w_bounds[cur_w_idx][1] - today).days)
+            cur_week_label = f'هفته {cur_w_idx + 1} (تا {gregorian_to_jalali_text(w_bounds[cur_w_idx][1])})'
+
+        for it in pr.items:
+            if not it.part:
+                continue
+            if part_match and not part_match(it.part):
+                continue
+            base_qty = float(it.total_quantity or 0.0)
+            stage_label = it.part.stage_name or '—'
+            week_qty_map = {wk.week_no: float(wk.quantity or 0.0) for wk in it.weeks}
+            if not it.weekly or not week_qty_map:
+                q_each = base_qty / 4.0
+                week_qty_map = {1: q_each, 2: q_each, 3: q_each, 4: base_qty - 3 * q_each}
+
+            matching_lines = [
+                ln for ln in active_lines
+                if ln.part_id == it.part_id
+                and ln.contract.start_date <= pr.end_date
+                and ln.contract.end_date >= pr.start_date
+                and (not contractor_id or str(ln.contract.contractor_id) == str(contractor_id))
+            ]
+            if not matching_lines and contractor_id:
+                continue
+            allocations = matching_lines if matching_lines else [None]
+            for ln in allocations:
+                c_name = ln.contract.contractor.name if ln else 'بدون قرارداد فعال'
+                c_id = ln.contract.contractor_id if ln else None
+                share_factor = (float(ln.share_percent or 0.0) / 100.0) if ln else 1.0
+                target_total = base_qty * share_factor
+
+                rec_q = db.query(Receipt).filter(
+                    Receipt.part_id == it.part_id,
+                    Receipt.receipt_date >= pr.start_date,
+                    Receipt.receipt_date <= pr.end_date
+                )
+                if c_id:
+                    rec_q = rec_q.filter(Receipt.contractor_id == c_id)
+                good_qty = 0.0
+                for r in rec_q.all():
+                    qs = r.quality_status or ''
+                    if 'مردود' not in qs and 'رد' not in qs:
+                        good_qty += float(r.quantity or 0.0)
+
+                w_targets = [week_qty_map.get(w_n, 0.0) * share_factor for w_n in range(1, 5)]
+                if cur_w_idx == 0 and today < pr.start_date:
+                    past_due_cum = 0.0
+                    cur_week_target = w_targets[0]
+                    future_parts = [f'هفته {w_n}: {int(round(w_targets[w_n-1]))}' for w_n in range(2, 5) if w_targets[w_n-1] > 0]
+                elif cur_w_idx >= 4:
+                    past_due_cum = sum(w_targets)
+                    cur_week_target = 0.0
+                    future_parts = []
+                else:
+                    past_due_cum = sum(w_targets[:cur_w_idx])
+                    cur_week_target = w_targets[cur_w_idx]
+                    future_parts = [f'هفته {w_n}: {int(round(w_targets[w_n-1]))}' for w_n in range(cur_w_idx + 2, 5) if w_targets[w_n-1] > 0]
+
+                backlog_prev = max(0.0, past_due_cum - good_qty)
+                surplus_from_prev = max(0.0, good_qty - past_due_cum)
+                cur_week_net = max(0.0, cur_week_target - surplus_from_prev)
+                due_by_end_of_week = round(backlog_prev + cur_week_net, 2)
+                rem_program = max(0.0, round(target_total - good_qty, 2))
+                future_str = ' | '.join(future_parts) if future_parts else '—'
+
+                out.append({
+                    'program_id': pr.id,
+                    'program_title': pr.title,
+                    'contractor_id': c_id,
+                    'contractor_name': c_name,
+                    'part_id': it.part_id,
+                    'part_code': it.part.code,
+                    'part_name': it.part.name,
+                    'stage_label': stage_label,
+                    'cur_week_label': cur_week_label,
+                    'days_left_week': days_left_week,
+                    'cur_week_target': round(cur_week_target, 2),
+                    'backlog_prev': round(backlog_prev, 2),
+                    'due_by_end_of_week': due_by_end_of_week,
+                    'good_qty': round(good_qty, 2),
+                    'rem_program': rem_program,
+                    'future_str': future_str,
+                })
+    return out
 
 
 def _evaluate_mrp_otd_otif(db, start, end, part_match, contractor_id, program_id_filter=''):
@@ -2284,6 +2713,26 @@ def build_report_data(db,key,filters):
                 ev['rem_qty'],
                 ev['realization_pct'],
             ])
+    elif key=='contractor_weekly_schedule':
+        w_rows = _compute_contractor_weekly_obligations(db, start, end, part_match, contractor_id)
+        for wr in w_rows:
+            if status and status not in wr['cur_week_label'] and status not in wr['program_title']:
+                continue
+            rows.append([
+                wr['program_title'],
+                wr['contractor_name'],
+                wr['part_code'],
+                wr['part_name'],
+                wr['stage_label'],
+                wr['cur_week_label'],
+                wr['days_left_week'],
+                wr['cur_week_target'],
+                wr['backlog_prev'],
+                wr['due_by_end_of_week'],
+                wr['good_qty'],
+                wr['rem_program'],
+                wr['future_str'],
+            ])
     elif key=='otif':
         sel_prog = request.args.get('mrp_program_id', '').strip()
         eval_rows = _evaluate_mrp_otd_otif(db, start, end, part_match, contractor_id, sel_prog)
@@ -2362,11 +2811,6 @@ def build_report_data(db,key,filters):
             if status and status in ('تکمیل‌شده','در حال اجرا','آتی','معوق') and status!=state: continue
             stage_txt = it.part.stage_name or '—'
             rows.append([pr.title,gregorian_to_jalali_text(pr.start_date),gregorian_to_jalali_text(pr.end_date),it.part.code,it.part.name,stage_txt,it.total_quantity,received,rejected,balance,prog_rounded,state])
-    elif key=='orders':
-        q=db.query(ProductionOrder).order_by(ProductionOrder.due_date)
-        for o in q.all():
-            if not part_match(o.part) or not _date_ok(o.due_date,start,end) or (status and status not in (o.status or '')): continue
-            rows.append([o.order_no,o.part.code,o.part.name,o.quantity,gregorian_to_jalali_text(o.due_date),o.status])
     elif key=='mrp':
         q=db.query(MRPProgramItem).join(MRPProgram).order_by(MRPProgram.start_date.desc())
         for it in q.all():
@@ -2568,10 +3012,12 @@ def build_report_data(db,key,filters):
                     for st in bom_rows:
                         inp = st.input_part
                         unit_req = _bom_unit_requirement(st)
-                        req_100_rem = remaining_100_qty * unit_req
                         req_share_rem = remaining_share_qty * unit_req
                         on_hand = stock_map.get((inp.id, c_id), 0.0) if c_id else 0.0
-                        shortage_share = max(0.0, req_share_rem - on_hand)
+                        # Negative means shortage, positive means surplus at contractor
+                        balance_diff = round(on_hand - req_share_rem, 4)
+                        inp_stage = (inp.stage_name or '').strip()
+                        inp_label = f'{inp.code} - {inp.name} ({inp_stage})' if inp_stage else f'{inp.code} - {inp.name}'
 
                         rows.append([
                             pr.title,
@@ -2582,11 +3028,11 @@ def build_report_data(db,key,filters):
                             base_qty,
                             round(supplied_qty, 4),
                             round(remaining_share_qty, 4),
-                            f'{inp.code} - {inp.name}',
+                            inp_label,
                             inp.unit or 'عدد',
-                            round(req_100_rem, 4),
                             round(on_hand, 4),
-                            round(shortage_share, 4),
+                            round(req_share_rem, 4),
+                            balance_diff,
                         ])
     elif key=='management':
         receipts=db.query(Receipt).all(); orders=db.query(ProductionOrder).all(); contracts=db.query(Contract).filter_by(active=True).all()
@@ -2600,13 +3046,13 @@ def build_report_data(db,key,filters):
 @app.route('/reports')
 @roles_required('admin','commerce','planning')
 def reports():
-    catalog=REPORT_CATALOG if current_user().role in ['admin','commerce'] else [x for x in REPORT_CATALOG if x['key'] in ['program_performance','orders','mrp','bom']]
+    catalog=REPORT_CATALOG if current_user().role in ['admin','commerce'] else [x for x in REPORT_CATALOG if x['key'] in ['program_performance','contractor_weekly_schedule','mrp','bom']]
     return render_template('reports.html',catalog=catalog)
 
 @app.route('/reports/<key>')
 @roles_required('admin','commerce','planning')
 def report_detail(key):
-    allowed=['program_performance','otd','mrp_realization','otif','orders','mrp','bom'] if current_user().role=='planning' else list(REPORT_COLUMNS)
+    allowed=['program_performance','otd','mrp_realization','otif','contractor_weekly_schedule','mrp','bom'] if current_user().role=='planning' else list(REPORT_COLUMNS)
     if key not in REPORT_COLUMNS or key not in allowed: abort(403)
     db=DB(); filters=_report_filters(db); rows=build_report_data(db,key,filters)
     contractors=db.query(Contractor).order_by(Contractor.name).all()
@@ -2672,8 +3118,6 @@ def report_detail(key):
             agg_m.setdefault(lbl, []).append(float(r[8] or 0))
         chart_labels = list(agg_m.keys())[:12]
         chart_values = [round(sum(agg_m[k])/len(agg_m[k]), 2) for k in chart_labels]
-    elif key=='orders':
-        chart_labels=[str(r[0]) for r in rows[:12]]; chart_values=[float(r[3] or 0) for r in rows[:12]]
     title=next(x['title'] for x in REPORT_CATALOG if x['key']==key)
     active_programs = _active_and_upcoming_programs(db)
     all_programs = db.query(MRPProgram).order_by(MRPProgram.start_date.desc(), MRPProgram.id.desc()).all()
@@ -2684,7 +3128,7 @@ def report_detail(key):
 @app.route('/reports/<key>/export')
 @roles_required('admin','commerce','planning')
 def report_export(key):
-    allowed=['program_performance','otd','mrp_realization','otif','orders','mrp','bom'] if current_user().role=='planning' else list(REPORT_COLUMNS)
+    allowed=['program_performance','otd','mrp_realization','otif','contractor_weekly_schedule','mrp','bom'] if current_user().role=='planning' else list(REPORT_COLUMNS)
     if key not in REPORT_COLUMNS or key not in allowed: abort(403)
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
