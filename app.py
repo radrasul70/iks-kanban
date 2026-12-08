@@ -564,7 +564,20 @@ def jalali_filter(value):
 @app.context_processor
 def inject_user():
     u=current_user(); contractor_identity=DB().query(Contractor).filter_by(contractor_code=u.username).first() if u and u.role=='contractor_view' else None
-    return {'current_user': u, 'contractor_identity': contractor_identity, 'active_fiscal_year': DB().query(FiscalYear).filter_by(active=True).first(), 'now_date': iran_now_text(), 'role_labels': {'admin':'مدیر سیستم','planning':'برنامه‌ریزی','commerce':'بازرگانی','contractor_view':'پیمانکار (فقط مشاهده)'}}
+    _pf_enabled = bool(session.get('my_parts_filter_enabled'))
+    _pf_cat = (session.get('my_parts_filter_category') or '').strip()
+    _my_cats = []
+    _pf_count = 0
+    _pf_cat_label = 'همه قطعات انتخاب‌شده من'
+    if u and u.role != 'contractor_view':
+        _db_ctx = DB()
+        _pf_count = _db_ctx.query(PersonalPart.part_id).filter_by(user_id=u.id).count()
+        _my_cats = _db_ctx.query(PersonalCategory).filter_by(user_id=u.id).order_by(PersonalCategory.name).all()
+        if _pf_cat.isdigit():
+            _matched_c = next((c for c in _my_cats if c.id == int(_pf_cat)), None)
+            if _matched_c:
+                _pf_cat_label = f'دسته: {_matched_c.name}'
+    return {'current_user': u, 'contractor_identity': contractor_identity, 'active_fiscal_year': DB().query(FiscalYear).filter_by(active=True).first(), 'now_date': iran_now_text(), 'role_labels': {'admin':'مدیر سیستم','planning':'برنامه‌ریزی','commerce':'بازرگانی','contractor_view':'پیمانکار (فقط مشاهده)'}, 'my_parts_filter_enabled': _pf_enabled, 'my_parts_filter_category': _pf_cat, 'my_parts_cat_label': _pf_cat_label, 'my_parts_categories': _my_cats, 'my_parts_count': _pf_count}
 
 @app.route('/')
 def index():
@@ -2171,13 +2184,12 @@ def _compute_contractor_weekly_obligations(db, start=None, end=None, part_match=
                 w_start = pr.end_date
             w_bounds.append((w_start, w_end))
 
-        # Determine active week index relative to today
         if today < pr.start_date:
             cur_w_idx = 0
             days_left_week = (w_bounds[0][1] - today).days + 1
             cur_week_label = f'هفته ۱ (شروع {gregorian_to_jalali_text(w_bounds[0][0])})'
         elif today > pr.end_date:
-            cur_w_idx = 4  # program finished
+            cur_w_idx = 4
             days_left_week = 0
             cur_week_label = 'پایان برنامه'
         else:
@@ -2651,10 +2663,28 @@ def _contractor_stock_map(db):
     return balances
 
 
+
+def _personal_part_filter_ids(db):
+    u = current_user()
+    if not u or u.role == 'contractor_view':
+        return None
+    if not session.get('my_parts_filter_enabled'):
+        return None
+    cat_raw = (session.get('my_parts_filter_category') or '').strip()
+    q = db.query(PersonalPart.part_id).filter_by(user_id=u.id)
+    if cat_raw.isdigit():
+        q = q.filter(PersonalPart.category_id == int(cat_raw))
+    return {row[0] for row in q.all()}
+
 def build_report_data(db,key,filters):
     contractor_id,part_q,status,start,end=filters
     rows=[]
+    allowed_personal_ids = _personal_part_filter_ids(db)
     def part_match(part):
+        if not part:
+            return False
+        if allowed_personal_ids is not None and part.id not in allowed_personal_ids:
+            return False
         return not part_q or part_q.lower() in (part.code or '').lower() or part_q.lower() in (part.name or '').lower()
     if key=='contractors':
         q=db.query(Receipt).order_by(Receipt.receipt_date.desc())
@@ -3014,7 +3044,6 @@ def build_report_data(db,key,filters):
                         unit_req = _bom_unit_requirement(st)
                         req_share_rem = remaining_share_qty * unit_req
                         on_hand = stock_map.get((inp.id, c_id), 0.0) if c_id else 0.0
-                        # Negative means shortage, positive means surplus at contractor
                         balance_diff = round(on_hand - req_share_rem, 4)
                         inp_stage = (inp.stage_name or '').strip()
                         inp_label = f'{inp.code} - {inp.name} ({inp_stage})' if inp_stage else f'{inp.code} - {inp.name}'
@@ -3059,7 +3088,12 @@ def report_detail(key):
     # chart data is derived from the exact filtered report rows.
     chart_labels=[]; chart_values=[]; chart_items=[]; summary_cards=[]
     contractor_id_val, part_q_val, status_val, start_val, end_val = filters
+    allowed_personal_ids_detail = _personal_part_filter_ids(db)
     def _pm_local(p):
+        if not p:
+            return False
+        if allowed_personal_ids_detail is not None and p.id not in allowed_personal_ids_detail:
+            return False
         return not part_q_val or part_q_val.lower() in (p.code or '').lower() or part_q_val.lower() in (p.name or '').lower()
 
     if key=='contractors':
@@ -3187,6 +3221,29 @@ def _personal_report_rows(db, user_id, category_id=None):
                 planned, good, rejected, shortage, state])
     return rows
 
+
+@app.route('/my-parts/toggle-report-filter', methods=['POST'])
+@login_required
+def my_parts_toggle_report_filter():
+    user = current_user()
+    if user.role not in ['admin', 'commerce', 'planning']:
+        abort(403)
+    cur_state = bool(session.get('my_parts_filter_enabled'))
+    if 'enabled' in request.form:
+        session['my_parts_filter_enabled'] = request.form.get('enabled') == '1'
+    elif 'category_id' in request.form:
+        session['my_parts_filter_enabled'] = True
+    else:
+        session['my_parts_filter_enabled'] = not cur_state
+    if 'category_id' in request.form:
+        session['my_parts_filter_category'] = request.form.get('category_id', '').strip()
+    if session['my_parts_filter_enabled']:
+        flash('فیلتر قطعات شخصی روی همه گزارش‌ها فعال شد.', 'success')
+    else:
+        flash('فیلتر قطعات شخصی روی گزارش‌ها غیرفعال شد؛ همه قطعات نمایش داده می‌شوند.', 'info')
+    next_url = request.form.get('next') or request.referrer or url_for('reports')
+    return redirect(next_url)
+
 @app.route('/my-parts', methods=['GET', 'POST'])
 @login_required
 def my_parts():
@@ -3195,18 +3252,43 @@ def my_parts():
         abort(403)
     db = DB()
     if request.method == 'POST':
-        code = request.form.get('part_code', '').strip()
-        part = db.query(Part).filter_by(code=code).first()
-        if not part:
-            flash('کد کالا در فهرست قطعات سامانه پیدا نشد.', 'error')
-        elif db.query(PersonalPart).filter_by(user_id=user.id, part_id=part.id).first():
-            flash('این قطعه قبلاً به فهرست شخصی شما اضافه شده است.', 'warning')
-        else:
-            category_raw = request.form.get('category_id', '').strip()
-            category = db.query(PersonalCategory).filter_by(id=int(category_raw), user_id=user.id).first() if category_raw.isdigit() else None
+        import re
+        raw_codes = request.form.get('part_code', '').strip()
+        category_raw = request.form.get('category_id', '').strip()
+        category = db.query(PersonalCategory).filter_by(id=int(category_raw), user_id=user.id).first() if category_raw.isdigit() else None
+        tokens = [t.strip() for t in re.split(r'[,،\n\r;\t]+', raw_codes) if t.strip()]
+        extracted = []
+        for tk in tokens:
+            if ' - ' in tk:
+                extracted.append(tk.split(' - ', 1)[0].strip())
+            else:
+                extracted.append(tk)
+        added_cnt = 0
+        dup_cnt = 0
+        missing_tokens = []
+        for cd in extracted:
+            part = db.query(Part).filter_by(code=cd).first()
+            if not part:
+                missing_tokens.append(cd)
+                continue
+            if db.query(PersonalPart).filter_by(user_id=user.id, part_id=part.id).first():
+                dup_cnt += 1
+                continue
             db.add(PersonalPart(user_id=user.id, part_id=part.id, category_id=category.id if category else None))
-            db.commit(); log('افزودن قطعه به فهرست شخصی', part.code)
-            flash('قطعه به فهرست شخصی شما اضافه شد.', 'success')
+            added_cnt += 1
+        if added_cnt > 0:
+            db.commit()
+            log('افزودن قطعات به فهرست شخصی', f'{added_cnt} قطعه')
+            flash(f'{added_cnt} قطعه به فهرست شخصی شما اضافه شد.', 'success')
+        if dup_cnt > 0:
+            flash(f'{dup_cnt} قطعه قبلاً در فهرست شخصی شما وجود داشت.', 'warning')
+        if missing_tokens:
+            flash('کدهای یافت‌نشده: ' + '، '.join(missing_tokens[:8]), 'error')
+        total_saved_now = db.query(PersonalPart).filter_by(user_id=user.id).count()
+        if request.form.get('enable_report_filter') == '1' and total_saved_now > 0:
+            session['my_parts_filter_enabled'] = True
+            if category:
+                session['my_parts_filter_category'] = str(category.id)
         return redirect(url_for('my_parts'))
     saved = db.query(PersonalPart).filter_by(user_id=user.id).join(Part).order_by(Part.code).all()
     categories = db.query(PersonalCategory).filter_by(user_id=user.id).order_by(PersonalCategory.name).all()
