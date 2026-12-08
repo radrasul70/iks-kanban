@@ -13,5 +13,32 @@
 .report-card-foot{margin-top:16px;padding-top:12px;border-top:1px solid #f0f2f7;color:#138575;font-weight:700;font-size:13px}
 </style>
 <div class="report-head"><div><h1>مرکز گزارش‌گیری</h1><p>گزارش موردنظر را انتخاب کنید؛ هر گزارش فیلترها و خروجی مستقل دارد.</p></div><span class="badge">گزارش‌های عملیاتی و مدیریتی</span></div>
+{% if current_user and current_user.role != 'contractor_view' %}
+<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;margin-bottom:18px;border:1px solid {% if my_parts_filter_enabled %}#10b981{% else %}#e2e8f0{% endif %};background:{% if my_parts_filter_enabled %}#ecfdf5{% else %}#f8fafc{% endif %}">
+  <div style="font-size:13px">
+    {% if my_parts_filter_enabled %}
+      <strong style="color:#065f46">فیلتر قطعات شخصی فعال است ({{ my_parts_cat_label }})</strong> — همه گزارش‌ها فقط بر اساس این محدوده محاسبه می‌شوند.
+    {% else %}
+      <strong style="color:#334155">نمایش همه قطعات سامانه</strong> — می‌توانید روی کل گروه قطعات خودتان یا یک دسته‌بندی خاص سوئیچ کنید.
+    {% endif %}
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <form method="post" action="{{ url_for('my_parts_toggle_report_filter') }}" id="reports-cat-switch-form" style="display:inline-flex;gap:8px;align-items:center;margin:0">
+      <input type="hidden" name="next" value="{{ url_for('reports') }}">
+      <input type="hidden" name="enabled" value="1">
+      <select name="category_id" onchange="this.form.submit()" style="min-height:34px;border:1px solid #cbd5e1;border-radius:8px;padding:4px 10px;background:#fff;font-size:12.5px">
+        <option value="" {% if my_parts_filter_category == '' %}selected{% endif %}>کل گروه قطعات من ({{ my_parts_count }})</option>
+        {% for c in my_parts_categories %}<option value="{{ c.id }}" {% if my_parts_filter_category == c.id|string %}selected{% endif %}>دسته: {{ c.name }}</option>{% endfor %}
+      </select>
+      {% if my_parts_filter_enabled %}
+        <button type="submit" name="enabled" value="0" class="btn btn-small btn-light">نمایش همه قطعات</button>
+      {% else %}
+        <button type="submit" name="enabled" value="1" class="btn btn-small btn-primary">اعمال فیلتر قطعات من</button>
+      {% endif %}
+    </form>
+    <a class="btn btn-small btn-light" href="{{ url_for('my_parts') }}">مدیریت قطعات من</a>
+  </div>
+</div>
+{% endif %}
 {% for group in catalog|groupby('group') %}<section class="report-group"><h2>{{ group.grouper }}</h2><div class="report-grid">{% for item in group.list %}<a class="report-card" href="{{ url_for('report_detail',key=item.key) }}"><div class="report-card-top"><div class="report-icon">{{ item.icon }}</div><strong>{{ item.title }}</strong><p>{{ item.desc }}</p></div><div class="report-card-foot">باز کردن گزارش ←</div></a>{% endfor %}</div></section>{% endfor %}
 {% endblock %}

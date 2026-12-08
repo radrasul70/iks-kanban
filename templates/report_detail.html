@@ -1,4 +1,28 @@
-{% extends 'base.html' %}{% block title %}{{ title }}{% endblock %}{% block content %}
+{% block content %}
+{% if current_user and current_user.role != 'contractor_view' and my_parts_count > 0 %}
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:10px;margin-bottom:14px;background:{% if my_parts_filter_enabled %}#ecfdf5{% else %}#f8fafc{% endif %};border:1px solid {% if my_parts_filter_enabled %}#10b981{% else %}#cbd5e1{% endif %};font-size:12.5px;color:{% if my_parts_filter_enabled %}#065f46{% else %}#334155{% endif %}">
+  <span>
+    {% if my_parts_filter_enabled %}
+      <strong>فیلتر قطعات شخصی فعال است ({{ my_parts_cat_label }}):</strong> گزارش بر اساس محدوده انتخاب‌شده شما نمایش داده می‌شود.
+    {% else %}
+      <strong>حالت نمایش همه قطعات:</strong> می‌توانید بین دسته‌بندی‌ها یا کل گروه قطعات خودتان سوئیچ کنید.
+    {% endif %}
+  </span>
+  <form method="post" action="{{ url_for('my_parts_toggle_report_filter') }}" style="display:inline-flex;gap:6px;align-items:center;margin:0">
+    <input type="hidden" name="next" value="{{ request.full_path }}">
+    <select name="category_id" onchange="this.form.submit()" style="min-height:32px;border:1px solid #cbd5e1;border-radius:7px;padding:2px 8px;background:#fff;font-size:12px">
+      <option value="" {% if my_parts_filter_category == '' %}selected{% endif %}>کل گروه قطعات من ({{ my_parts_count }})</option>
+      {% for c in my_parts_categories %}<option value="{{ c.id }}" {% if my_parts_filter_category == c.id|string %}selected{% endif %}>دسته: {{ c.name }}</option>{% endfor %}
+    </select>
+    {% if my_parts_filter_enabled %}
+      <button type="submit" name="enabled" value="0" class="btn btn-small btn-light">نمایش همه قطعات</button>
+    {% else %}
+      <button type="submit" name="enabled" value="1" class="btn btn-small btn-primary">اعمال فیلتر من</button>
+    {% endif %}
+  </form>
+</div>
+{% endif %}
+
 <style>
 .report-title{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;align-items:end}.filter-grid label{display:block;font-size:13px;font-weight:700;margin-bottom:6px}.filter-grid input,.filter-grid select{width:100%;min-height:40px;border:1px solid #d9deea;border-radius:8px;padding:8px;background:#fff}.report-actions{display:flex;gap:8px;flex-wrap:wrap}.report-chart{display:flex;align-items:end;gap:12px;min-height:190px;padding:18px 8px 4px;overflow-x:auto}.bar-item{min-width:62px;display:flex;flex-direction:column;align-items:center;gap:7px;height:170px;justify-content:end}.bar{width:34px;min-height:2px;background:linear-gradient(180deg,#25a18e,#176f68);border-radius:7px 7px 2px 2px}.bar-label{font-size:11px;color:#5e6a82;max-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bar-value{font-size:11px;font-weight:700}.empty{padding:25px;text-align:center;color:#7b8798}.table-wrap{overflow:auto;border-radius:10px}.table-wrap table{min-width:760px;border-collapse:separate;border-spacing:0}.table-wrap th{position:sticky;top:0;background:#f2f5f8;z-index:1;white-space:nowrap}.table-wrap td{font-variant-numeric:tabular-nums;white-space:nowrap}.table-wrap tbody tr:nth-child(even){background:#f8fafc}.table-wrap tbody tr:hover{background:#eef7f5}.table-wrap th,.table-wrap td{padding:11px 13px;border-bottom:1px solid #e7ebf0;text-align:right}.report-note{color:#718096;font-size:12px;margin-top:10px}
 </style>
