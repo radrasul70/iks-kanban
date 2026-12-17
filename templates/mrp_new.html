@@ -30,14 +30,24 @@
 <div class="excel-import-box" style="background:#f5f7ff;border:1px dashed #3b5bdb;border-radius:12px;padding:15px 18px;margin-bottom:18px">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
     <div>
-      <strong style="color:#1e3a8a;font-size:14px">ثبت سفارش بر اساس محصول / قطعه نهایی (انفجار خودکار BOM تا مواد اولیه)</strong>
-      <div class="muted" style="font-size:12px;margin-top:3px">کد قطعه نهایی (مثلاً لچ بالا پژو ـ آبکاری) و تعداد سفارش را وارد کنید تا سیستم مراحل قبلی (شات، سختکاری، برشکاری و ورق) را بر اساس BOM به‌صورت خودکار در جدول بچیند.</div>
+      <strong style="color:#1e3a8a;font-size:14px">ثبت برنامه بر اساس محصول شرکت یا قطعه نهایی (محاسبه BOM تا اولین مرحله)</strong>
+      <div class="muted" style="font-size:12px;margin-top:3px">محصول شرکت یا قطعه نهایی (مثلاً لچ بالا پژو ـ آبکاری) و تعداد سفارش را انتخاب کنید تا سیستم اقلام و مسیر BOM را تا اولین مرحله محاسبه کرده و در جدول بچیند.</div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <input type="text" id="bom-root-code" list="bom-parts-datalist" placeholder="کد یا انتخاب قطعه نهایی..." style="min-width:210px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
+      <select id="bom-product-select" style="min-width:190px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
+        <option value="">انتخاب محصول تعریف‌شده...</option>
+        {% for pr in company_products or [] %}
+          <option value="{{ pr.id }}">{{ pr.code }} — {{ pr.name }}</option>
+        {% endfor %}
+      </select>
+      <input type="text" id="bom-root-code" list="bom-parts-datalist" placeholder="یا کد قطعه نهایی..." style="min-width:170px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
       <datalist id="bom-parts-datalist">{% for p in parts %}<option value="{{ p.code }}">{{ p.name }}{% if p.stage_name %} ـ {{ p.stage_name }}{% endif %}</option>{% endfor %}</datalist>
-      <input type="number" id="bom-root-qty" min="1" step="1" placeholder="تعداد سفارش (مثلاً 1000)" style="width:165px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
-      <button type="button" class="btn btn-primary" id="btn-bom-cascade">انفجار BOM و چیدمان در جدول</button>
+      <select id="bom-explode-mode" style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
+        <option value="first_stage" selected>تا اولین مرحله پیمانکاری</option>
+        <option value="full_raw">انفجار کامل تا مواد اولیه</option>
+      </select>
+      <input type="number" id="bom-root-qty" min="1" step="1" placeholder="تعداد سفارش" style="width:130px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
+      <button type="button" class="btn btn-primary" id="btn-bom-cascade">محاسبه و چیدمان در جدول</button>
     </div>
   </div>
   <div id="bom-cascade-status" style="display:none;margin-top:8px;font-size:12px;font-weight:700;color:#1e3a8a"></div>
@@ -235,7 +245,8 @@
      bomStatus.style.display = 'block';
      const codeVal = (bomRootCode.value || '').trim();
      const qtyVal = Number(bomRootQty.value || 0);
-     if(!codeVal || qtyVal <= 0){
+     const prodVal = ((document.getElementById('bom-product-select')||{}).value || '').trim();
+     if((!prodVal && !codeVal) || qtyVal <= 0){
        bomStatus.style.color = '#9b1c1c';
        bomStatus.textContent = 'لطفاً کد قطعه نهایی و تعداد سفارش معتبر را وارد کنید.';
        return;
@@ -246,7 +257,7 @@
        const resp = await fetch('/api/mrp/bom-cascade', {
          method: 'POST',
          headers: {'Content-Type': 'application/json'},
-         body: JSON.stringify({part_code: codeVal, quantity: qtyVal})
+         body: JSON.stringify({product_id: (document.getElementById('bom-product-select')||{}).value || '', part_code: codeVal, mode: ((document.getElementById('bom-explode-mode')||{}).value || 'first_stage'), quantity: qtyVal})
        });
        const data = await resp.json();
        if(!resp.ok || !data.ok){

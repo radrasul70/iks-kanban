@@ -1,0 +1,98 @@
+{% extends 'base.html' %}{% block title %}تعریف محصول{% endblock %}{% block content %}
+<style>
+.prod-grid{display:grid;grid-template-columns:1.1fr 0.9fr;gap:16px}
+@media (max-width:900px){.prod-grid{grid-template-columns:1fr}}
+.prod-item-row{display:grid;grid-template-columns:1fr 120px 44px;gap:8px;align-items:center;margin-bottom:8px}
+.prod-item-row input,.prod-item-row select{min-height:38px;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;background:#fff}
+</style>
+<div class="page-head">
+  <div>
+    <h1>تعریف محصول و اقلام/پیش‌نیازها</h1>
+    <p class="muted">محصولات شرکت را تعریف کنید و بگویید برای هر محصول چه قطعات نهایی یا اقلامی نیاز است؛ برای قطعات پیمانکاری کافی است مرحله نهایی را ثبت کنید تا سیستم هنگام برنامه‌ریزی بر اساس BOM تا اولین مرحله محاسبه کند.</p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('mrp_new') }}">ثبت برنامه بر اساس محصول</a>
+</div>
+
+<div class="prod-grid">
+  <section class="panel">
+    <h2>ثبت محصول جدید</h2>
+    <form method="post" id="product-create-form">
+      <div class="form-grid">
+        <label>کد محصول <input name="code" required placeholder="مثلاً PRD-207-01"></label>
+        <label>نام محصول <input name="name" required placeholder="مثلاً مجموعه کمربند جلو پژو ۲۰۷"></label>
+        <label>گروه / دسته‌بندی <input name="category" value="محصول نهایی"></label>
+      </div>
+      <div style="margin-top:12px">
+        <label style="display:block;font-weight:700;margin-bottom:6px">قطعات / اقلام موردنیاز محصول (ضریب به ازای ۱ عدد محصول)</label>
+        <div id="prod-items-list">
+          <div class="prod-item-row">
+            <select name="item_part_id" required>
+              <option value="">انتخاب قطعه (مثلاً لچ بالا پژو ـ آبکاری، پلاستیک ۳۰*۴۰، سرپریز، بند)...</option>
+              {% for p in parts %}
+                <option value="{{ p.id }}">{{ p.code }} — {{ p.name }}{% if p.stage_name %} ({{ p.stage_name }}){% endif %} [{{ p.category }}]</option>
+              {% endfor %}
+            </select>
+            <input type="number" name="item_qty" step="any" min="0.001" value="1" required placeholder="تعداد/ضریب">
+            <button type="button" class="btn btn-small btn-danger remove-prod-item" title="حذف ردیف">×</button>
+          </div>
+        </div>
+        <button type="button" class="btn btn-small btn-light" id="add-prod-item" style="margin-top:6px">＋ افزودن قطعه دیگر به محصول</button>
+      </div>
+      <div style="margin-top:12px">
+        <label style="display:block;font-weight:700;margin-bottom:4px">توضیحات</label>
+        <input name="notes" placeholder="توضیحات اختیاری محصول...">
+      </div>
+      <div style="margin-top:14px">
+        <button type="submit" class="btn btn-primary">ذخیره محصول</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>محصولات تعریف‌شده</h2><span class="badge">{{ products|length }} محصول</span></div>
+    {% for pr in products %}
+      <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:10px;background:#f8fafc">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div>
+            <strong>{{ pr.code }} — {{ pr.name }}</strong>
+            <span class="badge" style="margin-right:6px">{{ pr.category }}</span>
+          </div>
+          <form method="post" action="{{ url_for('delete_product', product_id=pr.id) }}" onsubmit="return confirm('این محصول حذف شود؟')" style="margin:0">
+            <button type="submit" class="btn btn-small btn-danger">حذف</button>
+          </form>
+        </div>
+        <ul style="margin:8px 0 0 0;padding-right:18px;font-size:12.5px;color:#334155">
+          {% for it in pr.items %}
+            <li>{{ it.part.code }} — {{ it.part.name }}{% if it.part.stage_name %} ({{ it.part.stage_name }}){% endif %} : <strong>{{ it.qty_per_product }}</strong> {{ it.part.unit }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% else %}
+      <div class="empty">هنوز محصولی تعریف نشده است.</div>
+    {% endfor %}
+  </section>
+</div>
+
+<script>
+(function(){
+  const list = document.getElementById('prod-items-list');
+  const addBtn = document.getElementById('add-prod-item');
+  function bindRow(row){
+    const btn = row.querySelector('.remove-prod-item');
+    if(btn){
+      btn.addEventListener('click', () => {
+        if(list.querySelectorAll('.prod-item-row').length > 1) row.remove();
+      });
+    }
+  }
+  list.querySelectorAll('.prod-item-row').forEach(bindRow);
+  addBtn.addEventListener('click', () => {
+    const clone = list.querySelector('.prod-item-row').cloneNode(true);
+    clone.querySelector('select').value = '';
+    clone.querySelector('input[name="item_qty"]').value = '1';
+    list.appendChild(clone);
+    bindRow(clone);
+  });
+})();
+</script>
+{% endblock %}
