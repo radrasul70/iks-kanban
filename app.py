@@ -587,7 +587,17 @@ def inject_user():
             _matched_c = next((c for c in _my_cats if c.id == int(_pf_cat)), None)
             if _matched_c:
                 _pf_cat_label = f'دسته: {_matched_c.name}'
-    return {'current_user': u, 'contractor_identity': contractor_identity, 'active_fiscal_year': DB().query(FiscalYear).filter_by(active=True).first(), 'now_date': iran_now_text(), 'role_labels': {'admin':'مدیر سیستم','planning':'برنامه‌ریزی','commerce':'بازرگانی','contractor_view':'پیمانکار (فقط مشاهده)'}, 'my_parts_filter_enabled': _pf_enabled, 'my_parts_filter_category': _pf_cat, 'my_parts_cat_label': _pf_cat_label, 'my_parts_categories': _my_cats, 'my_parts_count': _pf_count, 'current_year_week_52': _year_week_52_for_date(iran_today())[0]}
+    _yw52 = 1
+    try:
+        _yw52 = _year_week_52_for_date(iran_today())[0]
+    except Exception:
+        _yw52 = 1
+    _active_fy = None
+    try:
+        _active_fy = DB().query(FiscalYear).filter_by(active=True).first()
+    except Exception:
+        _active_fy = None
+    return {'current_user': u, 'contractor_identity': contractor_identity, 'active_fiscal_year': _active_fy, 'now_date': iran_now_text(), 'role_labels': {'admin':'مدیر سیستم','planning':'برنامه‌ریزی','commerce':'بازرگانی','contractor_view':'پیمانکار (فقط مشاهده)'}, 'my_parts_filter_enabled': _pf_enabled, 'my_parts_filter_category': _pf_cat, 'my_parts_cat_label': _pf_cat_label, 'my_parts_categories': _my_cats, 'my_parts_count': _pf_count, 'current_year_week_52': _yw52}
 
 @app.route('/')
 def index():
