@@ -385,15 +385,14 @@ if DATABASE_URL.startswith('sqlite'):
     with engine.begin() as _conn:
         if 'category' not in _part_columns:
             _conn.execute(text("ALTER TABLE parts ADD COLUMN category VARCHAR(80) NOT NULL DEFAULT 'پیمانکاری فلزی'"))
-        
-    try:
-        _mrp_cols = {r[1] for r in _conn.execute(text("PRAGMA table_info(mrp_programs)")).fetchall()}
-        if 'program_type' not in _mrp_cols:
-            _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN program_type VARCHAR(40) NOT NULL DEFAULT 'قطعی'"))
-        if 'horizon_weeks' not in _mrp_cols:
-            _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN horizon_weeks INTEGER NOT NULL DEFAULT 4"))
-    except Exception:
-        pass
+        try:
+            _mrp_cols = {r[1] for r in _conn.execute(text("PRAGMA table_info(mrp_programs)")).fetchall()}
+            if 'program_type' not in _mrp_cols:
+                _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN program_type VARCHAR(40) NOT NULL DEFAULT 'قطعی'"))
+            if 'horizon_weeks' not in _mrp_cols:
+                _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN horizon_weeks INTEGER NOT NULL DEFAULT 4"))
+        except Exception:
+            pass
         if 'stage_name' not in _part_columns:
             _conn.execute(text('ALTER TABLE parts ADD COLUMN stage_name VARCHAR(120)'))
         if 'unit' not in _part_columns:
