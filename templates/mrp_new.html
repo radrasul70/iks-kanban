@@ -1,4 +1,9 @@
 {% extends 'base.html' %}{% block title %}{{ 'ویرایش برنامه' if program else 'ثبت برنامه جدید' }}{% endblock %}{% block content %}
+<div style="background:#eef6ff;border:1px solid #bfdbfe;color:#1e3a8a;padding:8px 14px;border-radius:10px;margin-bottom:14px;font-size:12.5px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+  <span><strong>تقویم ۵۲ هفته‌ای:</strong> هم‌اکنون در <strong>هفته {{ current_year_week_52 }} از ۵۲ هفته سال</strong> قرار داریم.</span>
+  <span>برنامه‌های <strong>پیش‌بینی</strong> موازی دیده می‌شوند و فقط برنامه‌های <strong>قطعی</strong> مبنای سفارش‌گذاری هستند.</span>
+</div>
+
 <div class="page-head"><div><h1>{{ 'ویرایش برنامه' if program else 'ثبت برنامه جدید' }}</h1><p class="muted">اطلاعات برنامه و اقلام را در همین صفحه ثبت کنید؛ خطاها بدون خروج از فرم نمایش داده می‌شوند.</p></div><a class="btn btn-light" href="{{ url_for('mrp') }}">بازگشت</a></div>
 {% if form_error %}<div class="alert error" role="alert">{{ form_error }}</div>{% endif %}
 <section class="panel mrp-form-panel"><div class="excel-import-box" style="background:#f2faf8;border:1px dashed #168675;border-radius:12px;padding:15px 18px;margin-bottom:18px">
@@ -22,7 +27,45 @@
   <div id="excel-import-warn" style="display:none;margin-top:8px;font-size:12px;color:#9b1c1c;background:#fff1f0;border:1px solid #f1b7b3;border-radius:8px;padding:8px 10px"></div>
 </div>
 
+<div class="excel-import-box" style="background:#f5f7ff;border:1px dashed #3b5bdb;border-radius:12px;padding:15px 18px;margin-bottom:18px">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <div>
+      <strong style="color:#1e3a8a;font-size:14px">ثبت سفارش بر اساس محصول / قطعه نهایی (انفجار خودکار BOM تا مواد اولیه)</strong>
+      <div class="muted" style="font-size:12px;margin-top:3px">کد قطعه نهایی (مثلاً لچ بالا پژو ـ آبکاری) و تعداد سفارش را وارد کنید تا سیستم مراحل قبلی (شات، سختکاری، برشکاری و ورق) را بر اساس BOM به‌صورت خودکار در جدول بچیند.</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="text" id="bom-root-code" list="bom-parts-datalist" placeholder="کد یا انتخاب قطعه نهایی..." style="min-width:210px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
+      <datalist id="bom-parts-datalist">{% for p in parts %}<option value="{{ p.code }}">{{ p.name }}{% if p.stage_name %} ـ {{ p.stage_name }}{% endif %}</option>{% endfor %}</datalist>
+      <input type="number" id="bom-root-qty" min="1" step="1" placeholder="تعداد سفارش (مثلاً 1000)" style="width:165px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font-size:12.5px">
+      <button type="button" class="btn btn-primary" id="btn-bom-cascade">انفجار BOM و چیدمان در جدول</button>
+    </div>
+  </div>
+  <div id="bom-cascade-status" style="display:none;margin-top:8px;font-size:12px;font-weight:700;color:#1e3a8a"></div>
+</div>
+
 <form method="post" action="{{ url_for('mrp') }}" id="mrp-edit-form" novalidate>
+<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:end;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin-bottom:14px">
+  <label style="margin:0;font-size:12.5px;font-weight:700;color:#1e293b">نوع برنامه (مبنای سفارش‌گذاری)
+    <select name="program_type" id="program-type-select" style="display:block;min-width:210px;min-height:38px;border:1px solid #cbd5e1;border-radius:8px;padding:4px 10px;margin-top:4px;background:#fff">
+      <option value="قطعی" {% if (program and program.program_type=='قطعی') or not program %}selected{% endif %}>برنامه قطعی (مبنای سفارش‌گذاری و KPI)</option>
+      <option value="پیش‌بینی" {% if program and program.program_type=='پیش‌بینی' %}selected{% endif %}>پیش‌بینی (بدون دخالت در سفارش‌گذاری)</option>
+    </select>
+  </label>
+  <label style="margin:0;font-size:12.5px;font-weight:700;color:#1e293b">افق زمانی (تقویم ۵۲ هفته‌ای)
+    <select name="horizon_weeks" id="horizon-weeks-select" style="display:block;min-width:210px;min-height:38px;border:1px solid #cbd5e1;border-radius:8px;padding:4px 10px;margin-top:4px;background:#fff">
+      <option value="4" {% if (program and program.horizon_weeks==4) or not program %}selected{% endif %}>۱ ماهه قطعی (۴ هفته)</option>
+      <option value="8" {% if program and program.horizon_weeks==8 %}selected{% endif %}>۲ ماهه (۸ هفته)</option>
+      <option value="13" {% if program and program.horizon_weeks==13 %}selected{% endif %}>۳ ماهه / فصلی (۱۳ هفته)</option>
+      <option value="26" {% if program and program.horizon_weeks==26 %}selected{% endif %}>۶ ماهه / نیم‌ساله (۲۶ هفته)</option>
+      <option value="52" {% if program and program.horizon_weeks==52 %}selected{% endif %}>یکساله (۵۲ هفته)</option>
+    </select>
+  </label>
+  <div style="font-size:11.5px;color:#475569;line-height:1.7">
+    فقط برنامه‌های <strong>قطعی</strong> در سفارش‌گذاری هفتگی، بدهی معوق و شاخص‌های OTD/OTIF لحاظ می‌شوند.<br>
+    برنامه‌های <strong>پیش‌بینی</strong> (۲، ۳، ۶ و ۱۲ ماهه) تداخلی با برنامه قطعی ۱ ماهه ایجاد نمی‌کنند.
+  </div>
+</div>
+
 <input type="hidden" name="program_id" value="{{ program.id if program else form_data.get('program_id','') }}">
 <div class="mrp-head-fields">
 <label>نام برنامه<input name="title" required value="{{ form_data.get('title', program.title if program else '') }}"></label>
@@ -179,6 +222,77 @@
    });
    btnApply.addEventListener('click', applySelectedPeriod);
    periodSelect.addEventListener('change', applySelectedPeriod);
+ }
+
+
+ const btnBomCascade = document.getElementById('btn-bom-cascade');
+ const bomRootCode = document.getElementById('bom-root-code');
+ const bomRootQty = document.getElementById('bom-root-qty');
+ const bomStatus = document.getElementById('bom-cascade-status');
+
+ if(btnBomCascade){
+   btnBomCascade.addEventListener('click', async () => {
+     bomStatus.style.display = 'block';
+     const codeVal = (bomRootCode.value || '').trim();
+     const qtyVal = Number(bomRootQty.value || 0);
+     if(!codeVal || qtyVal <= 0){
+       bomStatus.style.color = '#9b1c1c';
+       bomStatus.textContent = 'لطفاً کد قطعه نهایی و تعداد سفارش معتبر را وارد کنید.';
+       return;
+     }
+     btnBomCascade.disabled = true;
+     btnBomCascade.textContent = 'در حال انفجار BOM...';
+     try{
+       const resp = await fetch('/api/mrp/bom-cascade', {
+         method: 'POST',
+         headers: {'Content-Type': 'application/json'},
+         body: JSON.stringify({part_code: codeVal, quantity: qtyVal})
+       });
+       const data = await resp.json();
+       if(!resp.ok || !data.ok){
+         bomStatus.style.color = '#9b1c1c';
+         bomStatus.textContent = data.error || 'خطا در انفجار BOM.';
+       } else {
+         const templateRow = rows.querySelector('.mrp-row').cloneNode(true);
+         // Clear empty single placeholder row if unused
+         const existingRows = Array.from(rows.querySelectorAll('.mrp-row'));
+         if(existingRows.length === 1 && !existingRows[0].querySelector('.part-id').value){
+           rows.innerHTML = '';
+         }
+         data.items.forEach(it => {
+           const r = templateRow.cloneNode(true);
+           const h = r.querySelector('.hits'); if(h) h.remove();
+           const tot = Number(it.quantity || 0);
+           const qEach = Math.floor(tot / 4);
+           const wks = [qEach, qEach, qEach, tot - 3 * qEach];
+           r.querySelector('.part-search').value = it.code;
+           r.querySelector('.part-id').value = it.part_id;
+           r.querySelector('.part-display').value = it.display + ' [سطح ' + (it.level + 1) + ']';
+           r.querySelector('.total').value = tot;
+           const chk = r.querySelector('.weekly-check');
+           chk.checked = true;
+           r.querySelector('.weekly-value').value = '1';
+           const wInputs = r.querySelectorAll('.week-input');
+           wInputs.forEach((wi, idx) => {
+             wi.disabled = false;
+             wi.style.visibility = 'visible';
+             wi.value = wks[idx];
+           });
+           rows.appendChild(r);
+           bind(r);
+           wInputs.forEach((wi, idx) => { wi.value = wks[idx]; });
+         });
+         bomStatus.style.color = '#065f46';
+         bomStatus.textContent = '✓ تعداد ' + data.count + ' ردیف (شامل قطعه نهایی و پیش‌نیازهای مراحل قبل تا مواد اولیه) بر اساس BOM در جدول اضافه شد.';
+       }
+     } catch(err){
+       bomStatus.style.color = '#9b1c1c';
+       bomStatus.textContent = 'خطا در ارتباط با سرور.';
+     } finally {
+       btnBomCascade.disabled = false;
+       btnBomCascade.textContent = 'انفجار BOM و چیدمان در جدول';
+     }
+   });
  }
 
 })();
