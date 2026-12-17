@@ -252,6 +252,8 @@ class MRPProgram(Base):
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     start_date: Mapped[datetime] = mapped_column(Date, nullable=False)
     end_date: Mapped[datetime] = mapped_column(Date, nullable=False)
+    program_type: Mapped[str] = mapped_column(String(40), default='قطعی', nullable=False)
+    horizon_weeks: Mapped[int] = mapped_column(Integer, default=4, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_by: Mapped[str] = mapped_column(String(80), default='')
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -383,6 +385,15 @@ if DATABASE_URL.startswith('sqlite'):
     with engine.begin() as _conn:
         if 'category' not in _part_columns:
             _conn.execute(text("ALTER TABLE parts ADD COLUMN category VARCHAR(80) NOT NULL DEFAULT 'پیمانکاری فلزی'"))
+        
+    try:
+        _mrp_cols = {r[1] for r in _conn.execute(text("PRAGMA table_info(mrp_programs)")).fetchall()}
+        if 'program_type' not in _mrp_cols:
+            _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN program_type VARCHAR(40) NOT NULL DEFAULT 'قطعی'"))
+        if 'horizon_weeks' not in _mrp_cols:
+            _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN horizon_weeks INTEGER NOT NULL DEFAULT 4"))
+    except Exception:
+        pass
         if 'stage_name' not in _part_columns:
             _conn.execute(text('ALTER TABLE parts ADD COLUMN stage_name VARCHAR(120)'))
         if 'unit' not in _part_columns:
@@ -577,7 +588,7 @@ def inject_user():
             _matched_c = next((c for c in _my_cats if c.id == int(_pf_cat)), None)
             if _matched_c:
                 _pf_cat_label = f'دسته: {_matched_c.name}'
-    return {'current_user': u, 'contractor_identity': contractor_identity, 'active_fiscal_year': DB().query(FiscalYear).filter_by(active=True).first(), 'now_date': iran_now_text(), 'role_labels': {'admin':'مدیر سیستم','planning':'برنامه‌ریزی','commerce':'بازرگانی','contractor_view':'پیمانکار (فقط مشاهده)'}, 'my_parts_filter_enabled': _pf_enabled, 'my_parts_filter_category': _pf_cat, 'my_parts_cat_label': _pf_cat_label, 'my_parts_categories': _my_cats, 'my_parts_count': _pf_count}
+    return {'current_user': u, 'contractor_identity': contractor_identity, 'active_fiscal_year': DB().query(FiscalYear).filter_by(active=True).first(), 'now_date': iran_now_text(), 'role_labels': {'admin':'مدیر سیستم','planning':'برنامه‌ریزی','commerce':'بازرگانی','contractor_view':'پیمانکار (فقط مشاهده)'}, 'my_parts_filter_enabled': _pf_enabled, 'my_parts_filter_category': _pf_cat, 'my_parts_cat_label': _pf_cat_label, 'my_parts_categories': _my_cats, 'my_parts_count': _pf_count, 'current_year_week_52': _year_week_52_for_date(iran_today())[0]}
 
 @app.route('/')
 def index():
@@ -1524,6 +1535,76 @@ def _parse_mrp_excel_stream(file_storage):
 
     return {'ok': True, 'format': fmt, 'doc_date': doc_date, 'periods': periods, 'items': items_raw}
 
+
+@app.route('/api/mrp/bom-cascade', methods=['POST'])
+@roles_required('admin','planning','commerce')
+def api_mrp_bom_cascade():
+    db = DB()
+    try:
+        data = request.get_json(silent=True) or request.form
+        part_id_raw = str(data.get('part_id') or '').strip()
+        part_code_raw = str(data.get('part_code') or '').strip()
+        qty_raw = str(data.get('quantity') or '0').strip().replace(',', '')
+        target_qty = float(qty_raw or 0)
+        if target_qty <= 0:
+            return {'ok': False, 'error': 'تعداد سفارش محصول یا قطعه نهایی باید بزرگ‌تر از صفر باشد.'}, 400
+        root_part = None
+        if part_id_raw.isdigit():
+            root_part = db.get(Part, int(part_id_raw))
+        elif part_code_raw:
+            root_part = db.query(Part).filter_by(code=part_code_raw).first()
+        if not root_part:
+            return {'ok': False, 'error': 'قطعه نهایی انتخاب‌شده در سامانه یافت نشد.'}, 404
+
+        results = []
+        visited_path = set()
+
+        def _explode(part_obj, needed_qty, level):
+            if not part_obj or part_obj.id in visited_path or level > 12:
+                return
+            disp = part_obj.name + (f" ـ {part_obj.stage_name}" if part_obj.stage_name and part_obj.stage_name not in part_obj.name else '')
+            results.append({
+                'part_id': part_obj.id,
+                'code': part_obj.code,
+                'display': disp,
+                'stage': part_obj.stage_name or ('مواد اولیه' if 'مواد اولیه' in (part_obj.category or '') else '—'),
+                'category': part_obj.category or '',
+                'unit': part_obj.unit or 'عدد',
+                'level': level,
+                'quantity': int(round(needed_qty)) if needed_qty >= 1 else max(1, int(round(needed_qty))),
+                'raw_quantity': round(needed_qty, 4),
+            })
+            visited_path.add(part_obj.id)
+            steps = db.query(RouteStep).filter_by(final_part_id=part_obj.id).order_by(RouteStep.sequence, RouteStep.id).all()
+            for st in steps:
+                if not st.input_part:
+                    continue
+                unit_req = _bom_unit_requirement(st)
+                if unit_req <= 0:
+                    unit_req = float(st.quantity_per_output or 1.0)
+                child_qty = needed_qty * unit_req
+                _explode(st.input_part, child_qty, level + 1)
+            visited_path.remove(part_obj.id)
+
+        _explode(root_part, target_qty, 0)
+
+        # Merge duplicate part_ids if a shared raw material appears in multiple branches, preserving first appearance order
+        merged = []
+        idx_map = {}
+        for item in results:
+            pid = item['part_id']
+            if pid in idx_map:
+                m = merged[idx_map[pid]]
+                m['raw_quantity'] = round(m['raw_quantity'] + item['raw_quantity'], 4)
+                m['quantity'] = int(round(m['raw_quantity'])) if m['raw_quantity'] >= 1 else 1
+            else:
+                idx_map[pid] = len(merged)
+                merged.append(dict(item))
+
+        return {'ok': True, 'root_code': root_part.code, 'root_name': root_part.name, 'items': merged, 'count': len(merged)}
+    except Exception as exc:
+        return {'ok': False, 'error': f'خطا در انفجار BOM: {exc}'}, 400
+
 @app.route('/api/mrp/parse-excel', methods=['POST'])
 @roles_required('admin','planning','commerce')
 def api_mrp_parse_excel():
@@ -1586,6 +1667,14 @@ def mrp():
             pid=request.form.get('program_id','').strip()
             title=request.form.get('title','').strip()
             start=jalali_to_gregorian_text(request.form.get('start_date')); end=jalali_to_gregorian_text(request.form.get('end_date'))
+            program_type=(request.form.get('program_type') or 'قطعی').strip()
+            if program_type not in ('قطعی','پیش‌بینی'): program_type='قطعی'
+            try:
+                horizon_weeks=int(request.form.get('horizon_weeks') or 4)
+            except Exception:
+                horizon_weeks=4
+            if horizon_weeks not in (4,8,9,13,26,52):
+                horizon_weeks=4 if program_type=='قطعی' else 13
             if not title or end<start: raise ValueError('نام برنامه و بازه تاریخ معتبر الزامی است.')
             rows=[]
             ids=request.form.getlist('part_id'); totals=request.form.getlist('total_quantity'); weeklys=request.form.getlist('weekly'); w1=request.form.getlist('week1'); w2=request.form.getlist('week2'); w3=request.form.getlist('week3'); w4=request.form.getlist('week4')
@@ -1603,12 +1692,13 @@ def mrp():
             for part_id,qty,is_weekly,vals in rows:
                 conflicts=db.query(MRPProgramItem).join(MRPProgram).filter(
                     MRPProgramItem.part_id==part_id,
+                    MRPProgram.program_type==program_type,
                     MRPProgram.start_date<=end,
                     MRPProgram.end_date>=start
                 ).all()
                 if any(x.program_id != current_id for x in conflicts):
                     part=db.get(Part,part_id)
-                    raise ValueError(f'برای قطعه «{part.code} - {part.name}» در این بازه برنامه دیگری وجود دارد. مقدار برنامه قبلی را ویرایش کنید؛ برنامه موازی ثبت نکنید.')
+                    raise ValueError(f'برای قطعه «{part.code} - {part.name}» در این بازه یک برنامه {program_type} دیگر وجود دارد. مقدار برنامه قبلی را ویرایش کنید یا نوع برنامه را تغییر دهید.')
             if pid:
                 program=db.get(MRPProgram,int(pid))
                 if not program: abort(404)
@@ -1619,8 +1709,8 @@ def mrp():
                 for item in list(program.items): db.delete(item)
                 db.flush()
             else:
-                program=MRPProgram(title=title,start_date=start,end_date=end,created_by=session.get('username','')); db.add(program); db.flush()
-            program.title=title; program.start_date=start; program.end_date=end
+                program=MRPProgram(title=title,start_date=start,end_date=end,program_type=program_type,horizon_weeks=horizon_weeks,created_by=session.get('username','')); db.add(program); db.flush()
+            program.title=title; program.start_date=start; program.end_date=end; program.program_type=program_type; program.horizon_weeks=horizon_weeks
             for part_id,qty,is_weekly,vals in rows:
                 item=MRPProgramItem(program_id=program.id,part_id=part_id,total_quantity=qty,weekly=is_weekly); db.add(item); db.flush()
                 if is_weekly:
@@ -2160,7 +2250,7 @@ def _bom_unit_requirement(step: RouteStep) -> float:
 def _compute_contractor_weekly_obligations(db, start=None, end=None, part_match=None, contractor_id=''):
     from datetime import timedelta
     today = datetime.now().date()
-    programs = db.query(MRPProgram).order_by(MRPProgram.start_date.desc(), MRPProgram.id.desc()).all()
+    programs = db.query(MRPProgram).filter(MRPProgram.program_type == 'قطعی').order_by(MRPProgram.start_date.desc(), MRPProgram.id.desc()).all()
     active_lines = (
         db.query(ContractLine)
         .join(Contract)
@@ -3154,7 +3244,7 @@ def report_detail(key):
         chart_values = [round(sum(agg_m[k])/len(agg_m[k]), 2) for k in chart_labels]
     title=next(x['title'] for x in REPORT_CATALOG if x['key']==key)
     active_programs = _active_and_upcoming_programs(db)
-    all_programs = db.query(MRPProgram).order_by(MRPProgram.start_date.desc(), MRPProgram.id.desc()).all()
+    all_programs = db.query(MRPProgram).filter(MRPProgram.program_type == 'قطعی').order_by(MRPProgram.start_date.desc(), MRPProgram.id.desc()).all()
     locations_list = sorted({(tx.location or '').strip() for tx in db.query(InventoryTransaction.location).all() if (tx.location or '').strip()})
     categories_list = sorted({(p.category or '').strip() for p in db.query(Part.category).all() if (p.category or '').strip()})
     return render_template('report_detail.html',key=key,title=title,columns=REPORT_COLUMNS[key],rows=rows,contractors=contractors,filters=request.args,chart_labels=chart_labels,chart_values=chart_values,chart_items=chart_items,summary_cards=summary_cards,active_programs=active_programs,all_programs=all_programs,locations_list=locations_list,categories_list=categories_list)
