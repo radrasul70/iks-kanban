@@ -375,6 +375,26 @@ class WeightHistory(Base):
     reason: Mapped[str] = mapped_column(String(240), default='')
     part = relationship('Part')
 
+
+class CompanyProduct(Base):
+    __tablename__ = 'company_products'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(180), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), default='محصول نهایی', nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    items = relationship('CompanyProductItem', back_populates='product', cascade='all, delete-orphan')
+
+class CompanyProductItem(Base):
+    __tablename__ = 'company_product_items'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey('company_products.id'), nullable=False)
+    part_id: Mapped[int] = mapped_column(ForeignKey('parts.id'), nullable=False)
+    qty_per_product: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    product = relationship('CompanyProduct', back_populates='items')
+    part = relationship('Part')
+
 Base.metadata.create_all(engine)
 
 # Small, safe schema migration for databases created by earlier demo versions.
@@ -1545,18 +1565,113 @@ def _parse_mrp_excel_stream(file_storage):
     return {'ok': True, 'format': fmt, 'doc_date': doc_date, 'periods': periods, 'items': items_raw}
 
 
+def _explode_part_bom(db, root_part, target_qty, mode='first_stage'):
+    results = []
+    visited_path = set()
+
+    def _walk(part_obj, needed_qty, level):
+        if not part_obj or part_obj.id in visited_path or level > 12:
+            return
+        cat_txt = part_obj.category or ''
+        is_subcontract = ('پیمانکاری' in cat_txt)
+        is_raw = ('مواد اولیه' in cat_txt)
+        disp = part_obj.name + (f" ـ {part_obj.stage_name}" if part_obj.stage_name and part_obj.stage_name not in part_obj.name else '')
+
+        steps = db.query(RouteStep).filter_by(final_part_id=part_obj.id).order_by(RouteStep.sequence, RouteStep.id).all()
+        has_children = any(st.input_part is not None for st in steps)
+
+        if mode == 'first_stage' and is_subcontract and has_children:
+            visited_path.add(part_obj.id)
+            for st in steps:
+                if not st.input_part:
+                    continue
+                unit_req = _bom_unit_requirement(st)
+                if unit_req <= 0:
+                    unit_req = float(st.quantity_per_output or 1.0)
+                _walk(st.input_part, needed_qty * unit_req, level + 1)
+            visited_path.remove(part_obj.id)
+            return
+
+        results.append({
+            'part_id': part_obj.id,
+            'code': part_obj.code,
+            'display': disp,
+            'stage': part_obj.stage_name or ('مواد اولیه' if is_raw else '—'),
+            'category': cat_txt,
+            'unit': part_obj.unit or 'عدد',
+            'level': level,
+            'quantity': max(1, int(round(needed_qty))),
+            'raw_quantity': round(needed_qty, 4),
+        })
+
+        if mode == 'full_raw' and has_children:
+            visited_path.add(part_obj.id)
+            for st in steps:
+                if not st.input_part:
+                    continue
+                unit_req = _bom_unit_requirement(st)
+                if unit_req <= 0:
+                    unit_req = float(st.quantity_per_output or 1.0)
+                _walk(st.input_part, needed_qty * unit_req, level + 1)
+            visited_path.remove(part_obj.id)
+
+    _walk(root_part, target_qty, 0)
+
+    merged = []
+    idx_map = {}
+    for item in results:
+        pid = item['part_id']
+        if pid in idx_map:
+            m = merged[idx_map[pid]]
+            m['raw_quantity'] = round(m['raw_quantity'] + item['raw_quantity'], 4)
+            m['quantity'] = max(1, int(round(m['raw_quantity'])))
+        else:
+            idx_map[pid] = len(merged)
+            merged.append(dict(item))
+    return merged
+
+
 @app.route('/api/mrp/bom-cascade', methods=['POST'])
 @roles_required('admin','planning','commerce')
 def api_mrp_bom_cascade():
     db = DB()
     try:
         data = request.get_json(silent=True) or request.form
+        product_id_raw = str(data.get('product_id') or '').strip()
         part_id_raw = str(data.get('part_id') or '').strip()
         part_code_raw = str(data.get('part_code') or '').strip()
+        mode = str(data.get('mode') or 'first_stage').strip()
+        if mode not in ('first_stage', 'full_raw'):
+            mode = 'first_stage'
         qty_raw = str(data.get('quantity') or '0').strip().replace(',', '')
         target_qty = float(qty_raw or 0)
         if target_qty <= 0:
-            return {'ok': False, 'error': 'تعداد سفارش محصول یا قطعه نهایی باید بزرگ‌تر از صفر باشد.'}, 400
+            return {'ok': False, 'error': 'تعداد سفارش محصول یا قطعه باید بزرگ‌تر از صفر باشد.'}, 400
+
+        if product_id_raw.isdigit():
+            prod = db.get(CompanyProduct, int(product_id_raw))
+            if not prod:
+                return {'ok': False, 'error': 'محصول انتخاب‌شده یافت نشد.'}, 404
+            all_rows = []
+            for p_item in prod.items:
+                if not p_item.part:
+                    continue
+                sub_qty = target_qty * float(p_item.qty_per_product or 1.0)
+                exploded = _explode_part_bom(db, p_item.part, sub_qty, mode=mode)
+                all_rows.extend(exploded)
+            merged = []
+            idx_map = {}
+            for item in all_rows:
+                pid = item['part_id']
+                if pid in idx_map:
+                    m = merged[idx_map[pid]]
+                    m['raw_quantity'] = round(m['raw_quantity'] + item['raw_quantity'], 4)
+                    m['quantity'] = max(1, int(round(m['raw_quantity'])))
+                else:
+                    idx_map[pid] = len(merged)
+                    merged.append(dict(item))
+            return {'ok': True, 'root_code': prod.code, 'root_name': prod.name, 'items': merged, 'count': len(merged)}
+
         root_part = None
         if part_id_raw.isdigit():
             root_part = db.get(Part, int(part_id_raw))
@@ -1565,54 +1680,10 @@ def api_mrp_bom_cascade():
         if not root_part:
             return {'ok': False, 'error': 'قطعه نهایی انتخاب‌شده در سامانه یافت نشد.'}, 404
 
-        results = []
-        visited_path = set()
-
-        def _explode(part_obj, needed_qty, level):
-            if not part_obj or part_obj.id in visited_path or level > 12:
-                return
-            disp = part_obj.name + (f" ـ {part_obj.stage_name}" if part_obj.stage_name and part_obj.stage_name not in part_obj.name else '')
-            results.append({
-                'part_id': part_obj.id,
-                'code': part_obj.code,
-                'display': disp,
-                'stage': part_obj.stage_name or ('مواد اولیه' if 'مواد اولیه' in (part_obj.category or '') else '—'),
-                'category': part_obj.category or '',
-                'unit': part_obj.unit or 'عدد',
-                'level': level,
-                'quantity': int(round(needed_qty)) if needed_qty >= 1 else max(1, int(round(needed_qty))),
-                'raw_quantity': round(needed_qty, 4),
-            })
-            visited_path.add(part_obj.id)
-            steps = db.query(RouteStep).filter_by(final_part_id=part_obj.id).order_by(RouteStep.sequence, RouteStep.id).all()
-            for st in steps:
-                if not st.input_part:
-                    continue
-                unit_req = _bom_unit_requirement(st)
-                if unit_req <= 0:
-                    unit_req = float(st.quantity_per_output or 1.0)
-                child_qty = needed_qty * unit_req
-                _explode(st.input_part, child_qty, level + 1)
-            visited_path.remove(part_obj.id)
-
-        _explode(root_part, target_qty, 0)
-
-        # Merge duplicate part_ids if a shared raw material appears in multiple branches, preserving first appearance order
-        merged = []
-        idx_map = {}
-        for item in results:
-            pid = item['part_id']
-            if pid in idx_map:
-                m = merged[idx_map[pid]]
-                m['raw_quantity'] = round(m['raw_quantity'] + item['raw_quantity'], 4)
-                m['quantity'] = int(round(m['raw_quantity'])) if m['raw_quantity'] >= 1 else 1
-            else:
-                idx_map[pid] = len(merged)
-                merged.append(dict(item))
-
+        merged = _explode_part_bom(db, root_part, target_qty, mode=mode)
         return {'ok': True, 'root_code': root_part.code, 'root_name': root_part.name, 'items': merged, 'count': len(merged)}
     except Exception as exc:
-        return {'ok': False, 'error': f'خطا در انفجار BOM: {exc}'}, 400
+        return {'ok': False, 'error': f'خطا در محاسبه BOM: {exc}'}, 400
 
 @app.route('/api/mrp/parse-excel', methods=['POST'])
 @roles_required('admin','planning','commerce')
@@ -1658,14 +1729,14 @@ def api_mrp_parse_excel():
 @roles_required('admin','planning','commerce')
 def new_mrp():
     db=DB()
-    return render_template('mrp_new.html',program=None,parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(),start_j='',end_j='',form_data=request.form,form_error=None)
+    return render_template('mrp_new.html',program=None,parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(),company_products=db.query(CompanyProduct).order_by(CompanyProduct.name).all(), start_j='',end_j='',form_data=request.form,form_error=None)
 
 @app.route('/mrp/<int:program_id>/edit', methods=['GET','POST'])
 @roles_required('admin','planning','commerce')
 def edit_mrp(program_id):
     db=DB(); program=db.get(MRPProgram,program_id)
     if not program: abort(404)
-    return render_template('mrp_new.html', program=program, parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(), start_j=gregorian_to_jalali_text(program.start_date), end_j=gregorian_to_jalali_text(program.end_date), form_data=request.form, form_error=None)
+    return render_template('mrp_new.html', program=program, parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(), company_products=db.query(CompanyProduct).order_by(CompanyProduct.name).all(), start_j=gregorian_to_jalali_text(program.start_date), end_j=gregorian_to_jalali_text(program.end_date), form_data=request.form, form_error=None)
 
 @app.route('/mrp', methods=['GET','POST'])
 @roles_required('admin','planning','commerce')
@@ -1729,7 +1800,7 @@ def mrp():
             db.rollback()
             msg=str(exc) or 'اطلاعات برنامه معتبر نیست.'
             program=db.get(MRPProgram,int(request.form.get('program_id'))) if request.form.get('program_id','').isdigit() else None
-            return render_template('mrp_new.html', program=program, parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(), start_j='', end_j='', form_data=request.form, form_error=msg)
+            return render_template('mrp_new.html', program=program, parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(), company_products=db.query(CompanyProduct).order_by(CompanyProduct.name).all(), start_j='', end_j='', form_data=request.form, form_error=msg)
     today=datetime.now().date(); plans=db.query(MRPProgram).order_by(MRPProgram.start_date.desc(),MRPProgram.id.desc()).all()
     return render_template('mrp.html',plans=plans,today=today,parts=db.query(Part).filter_by(active=True).order_by(Part.code).all(),program=None)
 
@@ -3342,6 +3413,63 @@ def my_parts_toggle_report_filter():
         flash('فیلتر قطعات شخصی روی گزارش‌ها غیرفعال شد؛ همه قطعات نمایش داده می‌شوند.', 'info')
     next_url = request.form.get('next') or request.referrer or url_for('reports')
     return redirect(next_url)
+
+
+@app.route('/products', methods=['GET', 'POST'])
+@roles_required('admin', 'planning', 'commerce')
+def products():
+    db = DB()
+    if request.method == 'POST':
+        try:
+            code_val = request.form.get('code', '').strip()
+            name_val = request.form.get('name', '').strip()
+            cat_val = request.form.get('category', '').strip() or 'محصول نهایی'
+            notes_val = request.form.get('notes', '').strip() or None
+            if not code_val or not name_val:
+                raise ValueError('کد محصول و نام محصول الزامی است.')
+            if db.query(CompanyProduct).filter_by(code=code_val).first():
+                raise ValueError('این کد محصول قبلاً ثبت شده است.')
+            part_ids = request.form.getlist('item_part_id')
+            qtys = request.form.getlist('item_qty')
+            chosen = []
+            for pid_s, q_s in zip(part_ids, qtys):
+                if not str(pid_s).isdigit():
+                    continue
+                p_obj = db.get(Part, int(pid_s))
+                q_num = float(str(q_s or '1').replace(',', ''))
+                if p_obj and q_num > 0:
+                    chosen.append((p_obj.id, q_num))
+            if not chosen:
+                raise ValueError('حداقل یک قطعه یا پیش‌نیاز با مقدار معتبر برای محصول انتخاب کنید.')
+            prod = CompanyProduct(code=code_val, name=name_val, category=cat_val, notes=notes_val)
+            db.add(prod)
+            db.flush()
+            for pid_val, q_val in chosen:
+                db.add(CompanyProductItem(product_id=prod.id, part_id=pid_val, qty_per_product=q_val))
+            db.commit()
+            log('تعریف محصول', f'{code_val} - {name_val}')
+            flash('محصول و اقلام پیش‌نیاز آن با موفقیت ثبت شد.', 'success')
+            return redirect(url_for('products'))
+        except Exception as exc:
+            db.rollback()
+            flash(str(exc) or 'خطا در ثبت محصول.', 'error')
+    all_products = db.query(CompanyProduct).order_by(CompanyProduct.id.desc()).all()
+    all_parts = db.query(Part).filter_by(active=True).order_by(Part.code).all()
+    return render_template('products.html', products=all_products, parts=all_parts)
+
+@app.route('/products/<int:product_id>/delete', methods=['POST'])
+@roles_required('admin', 'planning', 'commerce')
+def delete_product(product_id):
+    db = DB()
+    prod = db.get(CompanyProduct, product_id)
+    if not prod:
+        abort(404)
+    lbl = f'{prod.code} - {prod.name}'
+    db.delete(prod)
+    db.commit()
+    log('حذف محصول', lbl)
+    flash('محصول حذف شد.', 'success')
+    return redirect(url_for('products'))
 
 @app.route('/my-parts', methods=['GET', 'POST'])
 @login_required
