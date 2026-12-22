@@ -3472,8 +3472,19 @@ def products():
     try:
         all_products = db.query(CompanyProduct).order_by(CompanyProduct.id.desc()).all()
     except Exception:
-        Base.metadata.create_all(engine)
-        all_products = []
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        try:
+            Base.metadata.create_all(engine)
+            all_products = db.query(CompanyProduct).order_by(CompanyProduct.id.desc()).all()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            all_products = []
     all_parts = db.query(Part).filter_by(active=True).order_by(Part.code).all()
     return render_template('products.html', products=all_products, parts=all_parts)
 
