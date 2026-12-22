@@ -411,6 +411,22 @@ if DATABASE_URL.startswith('sqlite'):
                 _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN program_type VARCHAR(40) NOT NULL DEFAULT 'قطعی'"))
             if 'horizon_weeks' not in _mrp_cols:
                 _conn.execute(text("ALTER TABLE mrp_programs ADD COLUMN horizon_weeks INTEGER NOT NULL DEFAULT 4"))
+            _conn.execute(text("""CREATE TABLE IF NOT EXISTS company_products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code VARCHAR(80) NOT NULL UNIQUE,
+                name VARCHAR(180) NOT NULL,
+                category VARCHAR(80) NOT NULL DEFAULT 'محصول نهایی',
+                notes TEXT,
+                created_at DATETIME
+            )"""))
+            _conn.execute(text("""CREATE TABLE IF NOT EXISTS company_product_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                part_id INTEGER NOT NULL,
+                qty_per_product FLOAT NOT NULL DEFAULT 1.0,
+                FOREIGN KEY(product_id) REFERENCES company_products(id),
+                FOREIGN KEY(part_id) REFERENCES parts(id)
+            )"""))
         except Exception:
             pass
         if 'stage_name' not in _part_columns:
@@ -3453,7 +3469,11 @@ def products():
         except Exception as exc:
             db.rollback()
             flash(str(exc) or 'خطا در ثبت محصول.', 'error')
-    all_products = db.query(CompanyProduct).order_by(CompanyProduct.id.desc()).all()
+    try:
+        all_products = db.query(CompanyProduct).order_by(CompanyProduct.id.desc()).all()
+    except Exception:
+        Base.metadata.create_all(engine)
+        all_products = []
     all_parts = db.query(Part).filter_by(active=True).order_by(Part.code).all()
     return render_template('products.html', products=all_products, parts=all_parts)
 
